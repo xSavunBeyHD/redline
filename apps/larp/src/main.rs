@@ -10,6 +10,7 @@ mod guarded;
 mod hair;
 mod heap_events;
 mod hooks;
+mod host_name;
 mod inspect;
 mod mips;
 mod mods;
@@ -279,8 +280,10 @@ fn main() -> Result<()> {
             if execute {
                 larp_hle::modules::xmem::reserve_low_4gb();
                 // Mods load before the title is mapped and started, as LarpCity's do.
+                let host_guard = host_name::apply();
                 mods::start_ultrawide(exe.parent());
                 mods::load_mods();
+                drop(host_guard);
             }
             run::run(&exe, unimplemented, strict, execute, console, stream_budget, card_budget, &title_args)
         }
