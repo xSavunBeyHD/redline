@@ -8,8 +8,11 @@ play-redline.ps1, without renaming upstream Rust crates/binaries.
 param(
     [string]$OutDir = 'G:\victory_ports\redline',
     [string]$ExeName = 'redline.exe',
+    [string]$LauncherExeName = 'redline-launcher.exe',
     [string]$TargetDir = $env:CARGO_TARGET_DIR,
-    [switch]$SkipBuild
+    [switch]$SkipBuild,
+    [switch]$BuildLauncher,
+    [switch]$LauncherOnly
 )
 
 $ErrorActionPreference = 'Stop'
@@ -74,14 +77,25 @@ if ($forbidden -contains $outLeaf) {
 $targetTriple = 'x86_64-pc-windows-msvc'
 $builtExe = Join-Path $TargetDir "$targetTriple\release\vodka.exe"
 
+$destExe = Join-Path $OutDir $ExeName
 $commit = (& git -C $repo rev-parse HEAD 2>$null)
-if ($LASTEXITCODE -eq 0 -and $commit -match '^[0-9a-f]{40}$') {
-    $buildId = $commit.Substring(0, 12) + '-' + (Get-Date).ToUniversalTime().ToString('yyyyMMddHHmmss')
-} else {
-    $buildId = 'dev'
+$buildId = $null
+if ($LauncherOnly -and (Test-Path -LiteralPath $destExe -PathType Leaf)) {
+    $existingText = [System.Text.Encoding]::ASCII.GetString([System.IO.File]::ReadAllBytes($destExe))
+    if ($existingText -match 'REDLINE-BUILD-ID:([0-9a-zA-Z\-]+);') {
+        $buildId = $Matches[1]
+        Write-Host "Reusing deployed core Build ID: $buildId"
+    }
+}
+if (-not $buildId) {
+    if ($commit -match '^[0-9a-f]{40}$') {
+        $buildId = $commit.Substring(0, 12) + '-' + (Get-Date).ToUniversalTime().ToString('yyyyMMddHHmmss')
+    } else {
+        $buildId = 'dev'
+    }
 }
 
-if (-not $SkipBuild) {
+if (-not $SkipBuild -and -not $LauncherOnly) {
     $dxc = Find-Dxc
     & $dxc -help | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "DXC failed to start at '$dxc'." }
@@ -100,19 +114,19 @@ if (-not $SkipBuild) {
     } { cargo build --release --locked -p larp --target $targetTriple }
 }
 
-if (-not (Test-Path -LiteralPath $builtExe -PathType Leaf)) {
-    throw "Built executable missing at '$builtExe'."
-}
-
 New-Item -ItemType Directory -Force -Path $OutDir, (Join-Path $OutDir 'scripts'), (Join-Path $OutDir 'licenses') | Out-Null
 
-$destExe = Join-Path $OutDir $ExeName
-Copy-Item -LiteralPath $builtExe -Destination $destExe -Force
+if (-not $LauncherOnly) {
+    if (-not (Test-Path -LiteralPath $builtExe -PathType Leaf)) {
+        throw "Built executable missing at '$builtExe'."
+    }
+    Copy-Item -LiteralPath $builtExe -Destination $destExe -Force
 
-if ($buildId -ne 'dev') {
-    $exeText = [System.Text.Encoding]::ASCII.GetString([System.IO.File]::ReadAllBytes($destExe))
-    if ($exeText -notmatch [regex]::Escape("REDLINE-BUILD-ID:$buildId;")) {
-        throw "Deployed executable '$destExe' does not contain expected stamp 'REDLINE-BUILD-ID:$buildId;'."
+    if ($buildId -ne 'dev') {
+        $exeText = [System.Text.Encoding]::ASCII.GetString([System.IO.File]::ReadAllBytes($destExe))
+        if ($exeText -notmatch [regex]::Escape("REDLINE-BUILD-ID:$buildId;")) {
+            throw "Deployed executable '$destExe' does not contain expected stamp 'REDLINE-BUILD-ID:$buildId;'."
+        }
     }
 }
 
@@ -254,3 +268,39 @@ Write-Host "Deployed: $destExe ($($info.Length) bytes)"
 Write-Host "SHA-256 : $hash"
 Write-Host "Build ID: $buildId"
 Write-Host "Launcher: $(Join-Path $OutDir 'play-redline.ps1')"
+
+if ($BuildLauncher -or $LauncherOnly) {
+    $launcherDir = Join-Path $repo 'launcher'
+    if (-not (Test-Path -LiteralPath (Join-Path $launcherDir 'node_modules') -PathType Container)) {
+        Write-Host "Installing launcher frontend dependencies (pnpm)..."
+        Invoke-Build $launcherDir @{} { pnpm install --frozen-lockfile }
+    }
+    Write-Host "Building Redline Launcher frontend (vite)..."
+    Invoke-Build $launcherDir @{} { pnpm build }
+
+    $launcherTarget = Join-Path $launcherDir 'src-tauri\target'
+    Write-Host "Building Redline Launcher binary ($LauncherExeName), build ID: $buildId"
+    Invoke-Build (Join-Path $launcherDir 'src-tauri') @{
+        VODKA_BUILD_ID = $buildId
+        VODKA_SOURCE_COMMIT = if ($commit) { $commit } else { 'dev' }
+        CARGO_TARGET_DIR = $launcherTarget
+    } { cargo build --release --locked --target $targetTriple --features tauri/custom-protocol }
+
+    $builtLauncher = Join-Path $launcherTarget "$targetTriple\release\larp-launcher.exe"
+    if (-not (Test-Path -LiteralPath $builtLauncher -PathType Leaf)) {
+        throw "Built launcher binary missing at '$builtLauncher'."
+    }
+    $destLauncher = Join-Path $OutDir $LauncherExeName
+    Copy-Item -LiteralPath $builtLauncher -Destination $destLauncher -Force
+    if ($buildId -ne 'dev') {
+        $lText = [System.Text.Encoding]::ASCII.GetString([System.IO.File]::ReadAllBytes($destLauncher))
+        if ($lText -notmatch [regex]::Escape("REDLINE-BUILD-ID:$buildId;")) {
+            throw "Deployed launcher '$destLauncher' does not contain expected stamp 'REDLINE-BUILD-ID:$buildId;'."
+        }
+    }
+    $lInfo = Get-Item -LiteralPath $destLauncher
+    $lHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $destLauncher).Hash.ToLowerInvariant()
+    Write-Host "Deployed: $destLauncher ($($lInfo.Length) bytes)"
+    Write-Host "SHA-256 : $lHash"
+    Write-Host "Build ID: $buildId (paired with $ExeName)"
+}

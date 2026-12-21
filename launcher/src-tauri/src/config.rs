@@ -847,19 +847,23 @@ fn migrate_core_for_build(paths: &mut Paths, beside: Option<&Path>, build: &str)
         .and_then(|n| n.to_str())
         .is_some_and(|n| n.eq_ignore_ascii_case("larp.exe"));
     if is_legacy_name && let Some(parent) = paths.larp_exe.parent() {
-        let sibling = parent.join("vodka.exe");
-        if replacement(&sibling) {
-            paths.larp_exe = sibling;
-            return true;
+        for name in ["redline.exe", "vodka.exe"] {
+            let sibling = parent.join(name);
+            if replacement(&sibling) {
+                paths.larp_exe = sibling;
+                return true;
+            }
         }
     }
     if (paths.larp_exe.as_os_str().is_empty() || !paths.larp_exe.is_file())
         && let Some(dir) = beside
     {
-        let beside_vodka = dir.join("vodka.exe");
-        if replacement(&beside_vodka) {
-            paths.larp_exe = beside_vodka;
-            return true;
+        for name in ["redline.exe", "vodka.exe"] {
+            let beside_core = dir.join(name);
+            if replacement(&beside_core) {
+                paths.larp_exe = beside_core;
+                return true;
+            }
         }
     }
     false
@@ -895,6 +899,7 @@ mod tests {
         assert!(check_runner_names(alias, Some(launcher)).is_err());
         assert!(check_runner_names(launcher, None).is_err());
         assert!(check_runner_names(alias, Some(Path::new("vodka.exe"))).is_ok());
+        assert!(check_runner_names(alias, Some(Path::new("redline.exe"))).is_ok());
     }
 
     #[test]

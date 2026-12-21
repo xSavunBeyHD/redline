@@ -42,11 +42,15 @@ pub(crate) fn core_mismatch(selected: &Path) -> Option<CoreMismatch> {
         return None;
     }
     let launcher = std::env::current_exe().ok()?;
-    compare_cores(
-        selected,
-        &launcher.with_file_name("vodka.exe"),
-        env!("VODKA_BUILD_ID"),
-    )
+    let sibling = {
+        let redline = launcher.with_file_name("redline.exe");
+        if redline.is_file() {
+            redline
+        } else {
+            launcher.with_file_name("vodka.exe")
+        }
+    };
+    compare_cores(selected, &sibling, env!("VODKA_BUILD_ID"))
 }
 
 /// Whether the selected runtime comes from the same build as this launcher.

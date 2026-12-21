@@ -283,7 +283,7 @@ fn freeze_for_update<T>(state: &Launcher, update: impl FnOnce() -> Result<T>) ->
     .map_err(anyhow::Error::msg)?;
     ensure!(
         !state.runner.busy(),
-        "Stop VODKA before installing an update"
+        "Stop Redline before installing an update"
     );
     // A PC probe may be waiting on the NVIDIA driver. Never freeze editing
     // behind it. New probes must pass the settings gate after taking this lock.
@@ -632,7 +632,7 @@ fn runtime_operation(
     };
     if state.runner.busy() {
         return Err(instance::InstallBusy(
-            "Stop the current VODKA operation before installing runtimes".into(),
+            "Stop the current Redline operation before installing runtimes".into(),
         )
         .into());
     }
@@ -858,7 +858,7 @@ const COMMUNITY_LINKS: &[(&str, &str)] = &[
     ),
     (
         "releases",
-        "https://github.com/VGLALALA/vodka-rdna/releases",
+        "https://github.com/xSavunBeyHD/redline/releases",
     ),
     ("report-issue", diagnostics::ISSUE_URL),
     (
@@ -1307,7 +1307,7 @@ fn main() {
             save_import::commands::open_saves_folder,
         ])
         .run(tauri::generate_context!())
-        .expect("VODKA Launcher failed to start");
+        .expect("Redline Launcher failed to start");
 }
 
 // Preserve existing installations without selecting a developer-specific drive
