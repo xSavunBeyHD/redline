@@ -435,8 +435,41 @@ pub fn separate_4k_ui() -> bool {
     *ON.get_or_init(|| std::env::var("LARP_4K_UI_PLANE").is_ok_and(|s| s.trim() == "1"))
 }
 
+fn parse_separate_1080p_ui(value: Option<&str>) -> bool {
+    !matches!(
+        value.map(|v| v.trim().to_ascii_lowercase()).as_deref(),
+        Some("0" | "off" | "false" | "no")
+    )
+}
+
+/// Whether 1920x1080 output keeps its separate 4K UI plane
+/// (`LARP_1080P_UI_PLANE`: default on to match stock Series S sizing at
+/// `title+0x5EB2614`/`0x5EB261B`; set `0` to turn off `uiOverlay` and drop
+/// ~64 MiB from the back-buffer block using the single-plane path that Series X
+/// already uses at 4K).
+pub fn separate_1080p_ui() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = parse_separate_1080p_ui(std::env::var("LARP_1080P_UI_PLANE").ok().as_deref());
+        if !on {
+            tracing::info!("ui plane: separate 4K UI plane disabled at 1080p (LARP_1080P_UI_PLANE=0)");
+        }
+        on
+    })
+}
+
 fn missing_ui_plane(size: [u32; 2], planes: usize, separate: bool) -> bool {
     separate && size == [3840, 2160] && planes == 0
+}
+
+#[test]
+fn separate_1080p_ui_defaults_on_and_disables_with_zero() {
+    for on in [None, Some(""), Some("1"), Some("on"), Some("auto")] {
+        assert!(parse_separate_1080p_ui(on), "{on:?}");
+    }
+    for off in [Some("0"), Some("off"), Some("False"), Some(" no ")] {
+        assert!(!parse_separate_1080p_ui(off), "{off:?}");
+    }
 }
 
 #[test]

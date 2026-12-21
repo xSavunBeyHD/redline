@@ -1348,6 +1348,7 @@ unsafe fn ui_layout(block: *mut u8, first: bool) {
         match *run {
             (0, _) | (_, 0) => {}
             (3840, 2160) if !larp_gpu::dlssfg::separate_4k_ui() => write(block, 0x638, Kind::Bool, 0.0),
+            (1920, 1080) if !larp_gpu::dlssfg::separate_1080p_ui() => write(block, 0x638, Kind::Bool, 0.0),
             _ => {
                 write(block, 0x638, Kind::Bool, 1.0);
                 write(block, 0x63C, Kind::U32, 3840.0);

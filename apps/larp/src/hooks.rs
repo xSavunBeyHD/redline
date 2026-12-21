@@ -394,18 +394,31 @@ fn budget_now(output: Option<(u32, u32)>) -> Option<(u32, u32)> {
 
 /// The budget for a `w` x `h` output (`None` before the size is known).
 fn backbuffer_budget_for(w: u32, h: u32, separate_4k_ui: bool) -> Option<u32> {
+    backbuffer_budget_for_ui(w, h, separate_4k_ui, true)
+}
+
+fn backbuffer_budget_for_ui(
+    w: u32,
+    h: u32,
+    separate_4k_ui: bool,
+    separate_1080p_ui: bool,
+) -> Option<u32> {
     if w == 0 || h == 0 {
         return None;
     }
     let surface = |w: u32, h: u32| u64::from(w.div_ceil(128)) * u64::from(h.div_ceil(128)) * 0x10000;
-    // Stock 4K has only the output pair. With a separate interface,
+    // Stock 4K has only the output pair. At 1080p, `LARP_1080P_UI_PLANE=0`
+    // opts into that same single-plane layout (no separate 4K UI buffers).
+    // With a separate interface,
     // it is 3840x2160, or, for a size the title does not list (16:10), up
     // to larp-ultrawide's UI size (its Series S target); a block larger than
     // the use is fine there, as its patches skip the leftover check
     // (title+0x247AF2B).
     // With the Ultrawide toggle its hud_scale lays the UI out larger (0.8:
     // 4800x2700 at 2560x1440), and the Series S target with it: the larger.
-    let ui_plane = if (w, h) == (3840, 2160) && !separate_4k_ui {
+    let ui_plane = if ((w, h) == (3840, 2160) && !separate_4k_ui)
+        || ((w, h) == (1920, 1080) && !separate_1080p_ui)
+    {
         0
     } else {
         let (ui_w, ui_h) = larp_game::settings::ui_plane(w, h);
@@ -418,7 +431,9 @@ fn backbuffer_budget_for(w: u32, h: u32, separate_4k_ui: bool) -> Option<u32> {
 /// The back-buffer block's budget patched for a `w` x `h` output, once a run.
 fn patch_backbuffer_budget(sites: &[(usize, u8, u32); 2], base: usize, w: u32, h: u32) {
     static DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    let Some(size) = backbuffer_budget_for(w, h, larp_gpu::dlssfg::separate_4k_ui()) else { return };
+    let separate_4k_ui = larp_gpu::dlssfg::separate_4k_ui();
+    let separate_1080p_ui = larp_gpu::dlssfg::separate_1080p_ui();
+    let Some(size) = backbuffer_budget_for_ui(w, h, separate_4k_ui, separate_1080p_ui) else { return };
     if DONE.swap(true, Ordering::AcqRel) {
         return;
     }
@@ -437,7 +452,14 @@ fn patch_backbuffer_budget(sites: &[(usize, u8, u32); 2], base: usize, w: u32, h
             Err(e) => tracing::warn!("hook: back-buffer budget at title+{rva:#x} not patched: {e}"),
         }
     }
-    tracing::info!("hook: back-buffer block of {size:#x} bytes for a {w}x{h} output (the UI plane at 4K), {patched} of 2 budgets patched");
+    let ui_mode = if ((w, h) == (3840, 2160) && !separate_4k_ui)
+        || ((w, h) == (1920, 1080) && !separate_1080p_ui)
+    {
+        "single plane, UI overlay off"
+    } else {
+        "the UI plane at 4K"
+    };
+    tracing::info!("hook: back-buffer block of {size:#x} bytes for a {w}x{h} output ({ui_mode}), {patched} of 2 budgets patched");
 }
 
 /// The title's functions as they were, for the detours below, and where
@@ -2810,7 +2832,7 @@ pub fn population(blake3_hex: &str, base: usize) {
 
 #[cfg(test)]
 mod backbuffer_budget_tests {
-    use super::{backbuffer_budget_for, budget_now};
+    use super::{backbuffer_budget_for, backbuffer_budget_for_ui, budget_now};
 
     #[test]
     fn only_listed_sizes_are_budgeted_before_the_title_runs() {
@@ -2840,6 +2862,18 @@ mod backbuffer_budget_tests {
         assert_eq!(backbuffer_budget_for(3840, 2160, true), Some(0x0800_0000));
         for (w, h) in [(0, 0), (2560, 1440), (1920, 1080), (3840, 2400)] {
             assert_eq!(backbuffer_budget_for(w, h, true), backbuffer_budget_for(w, h, false));
+        }
+    }
+
+    #[test]
+    fn disabling_1080p_ui_plane_drops_the_4k_pair_only_at_1080p() {
+        assert_eq!(backbuffer_budget_for_ui(1920, 1080, false, true), Some(0x0520_0000));
+        assert_eq!(backbuffer_budget_for_ui(1920, 1080, false, false), Some(0x0120_0000));
+        for (w, h) in [(0, 0), (1280, 720), (2560, 1440), (3840, 2160)] {
+            assert_eq!(
+                backbuffer_budget_for_ui(w, h, false, false),
+                backbuffer_budget_for_ui(w, h, false, true),
+            );
         }
     }
 
