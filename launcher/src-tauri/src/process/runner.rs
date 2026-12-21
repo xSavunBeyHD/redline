@@ -44,19 +44,25 @@ pub(super) fn sync_latest_og_shaders(
     config: &Config,
     root: &Path,
     output: &mut Output,
+    check_cancel: impl Fn() -> Result<()>,
 ) -> Result<()> {
     if !config.paths.shader_replace.as_os_str().is_empty() {
         return Ok(());
     }
+    output.note("Checking latest upstream shader pack shaders…");
     output.message("Checking latest upstream shader pack shaders…");
-    match crate::runtimes::sync_latest_shaders(root, |message, bytes, total| {
-        if let Some(total) = total.filter(|&t| t > 0) {
-            let pct = (bytes.saturating_mul(100) / total).min(100);
-            output.message(format!("{message} ({pct}%)"));
-        } else {
-            output.message(message);
-        }
-    }) {
+    match crate::runtimes::sync_latest_shaders(
+        root,
+        |message, bytes, total| {
+            if let Some(total) = total.filter(|&t| t > 0) {
+                let pct = (bytes.saturating_mul(100) / total).min(100);
+                output.message(format!("{message} ({pct}%)"));
+            } else {
+                output.message(message);
+            }
+        },
+        check_cancel,
+    ) {
         Ok(crate::runtimes::ShaderSyncOutcome::UpToDate { tag, count }) => {
             output.note(format!(
                 "Upstream replacement shaders are up to date ({tag}, {count} files)."
@@ -83,6 +89,7 @@ pub(super) fn sync_latest_og_shaders(
             ));
             Ok(())
         }
+        Err(error) if error.is::<Cancelled>() => Err(error),
         Err(error) => {
             let dir = root.join("shader-replace");
             if crate::runtimes::has_local_shaders(&dir) {
@@ -598,7 +605,7 @@ impl Runner {
                         bindings.display()
                     ));
                 }
-                sync_latest_og_shaders(config, root, output)?;
+                sync_latest_og_shaders(config, root, output, || self.check_cancelled())?;
                 self.check_cancelled()?;
                 warn_foreign_shaders(config, root, output);
                 if nvidia {
@@ -613,7 +620,7 @@ impl Runner {
                 }
             }
             Kind::Shaders => {
-                sync_latest_og_shaders(config, root, output)?;
+                sync_latest_og_shaders(config, root, output, || self.check_cancelled())?;
                 self.check_cancelled()?;
                 warn_foreign_shaders(config, root, output);
             }
@@ -756,6 +763,7 @@ impl Runner {
         let mut exit = None;
         let mut disconnected = false;
         let mut exited_at = None;
+        let mut cancel_started_at: Option<Instant> = None;
         while exit.is_none() || !disconnected {
             let mut lines = Vec::new();
             match receive.recv_timeout(Duration::from_millis(60)) {
@@ -810,6 +818,9 @@ impl Runner {
             }
             if exit.is_none() {
                 let cancelled = self.active.lock().unwrap().cancelled;
+                if cancelled {
+                    cancel_started_at.get_or_insert_with(Instant::now);
+                }
                 exit = match running.poll(cancelled) {
                     Ok(status) => status,
                     Err(error) => {
@@ -824,6 +835,15 @@ impl Runner {
                 if exit.is_some() {
                     output.installation.reaped();
                     exited_at = Some(Instant::now());
+                } else if cancel_started_at
+                    .is_some_and(|time| time.elapsed() >= Duration::from_secs(5))
+                {
+                    output.note("Process did not exit within 5s after stop; returning to Ready.");
+                    output.installation.reaped();
+                    thread::spawn(move || {
+                        let _ = running.child.wait();
+                    });
+                    return Err(Cancelled.into());
                 }
             }
             if lines.is_empty()

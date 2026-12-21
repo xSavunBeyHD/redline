@@ -941,9 +941,13 @@ fn install_one(
 ) -> Result<()> {
     if matches!(package.source, Source::LatestOgVodkaShaders) {
         batch.remaining()?;
-        sync_latest_shaders(root, |message, bytes, total| {
-            progress(app, package, message, bytes, total);
-        })?;
+        sync_latest_shaders(
+            root,
+            |message, bytes, total| {
+                progress(app, package, message, bytes, total);
+            },
+            || batch.remaining().map(|_| ()),
+        )?;
         return Ok(());
     }
     if matches!(package.source, Source::RdnaNr) {
@@ -1381,7 +1385,9 @@ fn download_stream(
     url: &str,
     label: &str,
     on_progress: &mut impl FnMut(&str, u64, Option<u64>),
+    check_cancel: impl Fn() -> Result<()>,
 ) -> Result<NamedTempFile> {
+    check_cancel()?;
     let mut response = client
         .get(url)
         .send()
@@ -1399,6 +1405,7 @@ fn download_stream(
     let mut last = Instant::now();
     on_progress(label, 0, total);
     loop {
+        check_cancel()?;
         let read = response.read(&mut buffer)?;
         if read == 0 {
             break;
@@ -1414,6 +1421,7 @@ fn download_stream(
             last = Instant::now();
         }
     }
+    check_cancel()?;
     on_progress(label, bytes, total);
     file.seek(SeekFrom::Start(0))?;
     Ok(file)
@@ -1514,7 +1522,7 @@ pub fn install_nr(root: &Path, mut on_progress: impl FnMut(&str, u64, Option<u64
         )
     })?;
     let label = format!("Downloading {} ({tag})", crate::updater::NR_ASSET_NAME);
-    let archive = download_stream(&client, root, &url, &label, &mut on_progress)?;
+    let archive = download_stream(&client, root, &url, &label, &mut on_progress, || Ok(()))?;
     on_progress("Verifying archive files", 0, None);
     let _transaction = crate::updater::begin_file_transaction()?;
     on_progress("Installing verified files", 0, None);
@@ -1528,11 +1536,13 @@ pub fn install_nr(root: &Path, mut on_progress: impl FnMut(&str, u64, Option<u64
 pub fn sync_latest_shaders(
     root: &Path,
     mut on_progress: impl FnMut(&str, u64, Option<u64>),
+    check_cancel: impl Fn() -> Result<()>,
 ) -> Result<ShaderSyncOutcome> {
+    check_cancel()?;
     let client = reqwest::blocking::Client::builder()
         .https_only(true)
-        .connect_timeout(Duration::from_secs(10))
-        .timeout(Duration::from_secs(300))
+        .connect_timeout(Duration::from_secs(5))
+        .timeout(Duration::from_secs(30))
         .user_agent(format!(
             "Redline-Launcher/{}",
             crate::updater::CURRENT_VERSION
@@ -1544,6 +1554,7 @@ pub fn sync_latest_shaders(
         None,
     );
     let (release, source) = fetch_og_release(&client)?;
+    check_cancel()?;
     let tag = release.tag_name.trim().to_owned();
     let zip_asset = release
         .assets
@@ -1572,6 +1583,7 @@ pub fn sync_latest_shaders(
         .context("Fetching upstream shader SHA256SUMS.txt")?
         .text()
         .context("Reading upstream shader SHA256SUMS.txt")?;
+    check_cancel()?;
     let expected_sha = parse_checksum(&sums_text, OG_VODKA_ZIP_ASSET).ok_or_else(|| {
         anyhow!("Upstream shader pack {tag} SHA256SUMS.txt did not list {OG_VODKA_ZIP_ASSET}")
     })?;
@@ -1599,9 +1611,12 @@ pub fn sync_latest_shaders(
             &zip_asset.browser_download_url,
             &label,
             &mut on_progress,
+            &check_cancel,
         )?;
+        check_cancel()?;
         on_progress(&format!("Verifying upstream {tag} shaders…"), 0, None);
         let (archive_sha, staged) = extract_og_shaders(archive, &dir, Some(&expected_sha))?;
+        check_cancel()?;
         on_progress(&format!("Installing upstream {tag} shaders…"), 0, None);
         install_extracted_shaders(root, &dir, tag, archive_sha, staged, previous.as_ref())
     })();

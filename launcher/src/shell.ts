@@ -1010,7 +1010,7 @@ function mountShell(): void {
     { rail: 'DisplayInput', id: 'tab-DisplayInput', label: 'Display & Input', icon: icons.settings, attr: 'data-jump-settings="display"' },
     { rail: 'Mods', id: 'tab-Mods', label: 'Mods', icon: icons.mods, attr: 'data-tab="Mods"' },
     { rail: 'Saves', id: 'tab-Saves', label: 'Saves', icon: icons.folder, attr: 'data-tab="Saves"' },
-    { rail: 'SystemLogs', id: 'tab-System', label: 'System & Logs', icon: icons.console, attr: 'data-tab="System"', badge: true },
+    { rail: 'SystemLogs', id: 'tab-System', label: 'System', icon: icons.console, attr: 'data-tab="System"', badge: true },
   ]
   app.innerHTML = `
     <div class="app-frame rl-frame" id="app-frame">
