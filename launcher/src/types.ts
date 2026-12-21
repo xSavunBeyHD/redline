@@ -22,7 +22,7 @@ export type SprintMode = 'click' | 'hold' | 'tap' | 'holda'
 export type PromptStyle = 'auto' | 'keys' | 'xbox' | 'playstation'
 export type AutoCenterMode = 'auto' | 'off' | 'on'
 export type LogFilter = 'all' | 'game' | 'shaders' | 'launcher' | 'problems'
-export type BackendPresetId = 'ember' | 'obsidian' | 'paper' | 'vice' | 'ocean' | 'leonida' | 'zinc' | 'chalk'
+export type BackendPresetId = 'redline' | 'ember' | 'obsidian' | 'paper' | 'vice' | 'ocean' | 'leonida' | 'zinc' | 'chalk'
 export type PresetId = BackendPresetId | 'ink'
 
 export interface Paths {

@@ -503,7 +503,7 @@ mod shared_tests {
         let selected = temp.path().join("custom.exe");
         let sibling = temp.path().join("vodka.exe");
         let stamp = |file: &Path, id: &str| {
-            fs::write(file, format!("MZ\0VODKA-BUILD-ID:{id};")).unwrap();
+            fs::write(file, format!("MZ\0REDLINE-BUILD-ID:{id};")).unwrap();
         };
         let check = || compare_cores(&selected, &sibling, CURRENT);
         assert!(check().is_none());

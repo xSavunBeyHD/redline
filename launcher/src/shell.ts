@@ -352,7 +352,7 @@ function drawPaletteDrawer(): void {
 
   if (resetBtn) {
     resetBtn.textContent = custom ? t('Reset Overrides') : t('Reset Default')
-    resetBtn.disabled = !custom && activePreset === 'ember'
+    resetBtn.disabled = !custom && activePreset === 'redline'
   }
 }
 
@@ -396,7 +396,7 @@ function applyTokenColorChange(tokenKey: string, hexValue: string, fromCoreAccen
   const resetBtn = el<HTMLButtonElement>('palette-reset-btn')
   if (resetBtn) {
     resetBtn.textContent = custom ? t('Reset Overrides') : t('Reset Default')
-    resetBtn.disabled = !custom && activePreset === 'ember'
+    resetBtn.disabled = !custom && activePreset === 'redline'
   }
 
   scheduleColorSave()
@@ -786,7 +786,7 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
     case 'palette-reset': {
       const activePreset = detectActivePreset(state.config.theme)
       const custom = hasCustomTokenOverrides(state.config.theme)
-      state.config.theme = custom ? buildThemeForPreset(activePreset) : buildThemeForPreset('ember')
+      state.config.theme = custom ? buildThemeForPreset(activePreset) : buildThemeForPreset('redline')
       applyThemeToDocument(state.config.theme)
       drawPaletteDrawer()
       updatePaletteTrigger()
@@ -978,7 +978,7 @@ function mountShell(): void {
   listenForClose()
   window.addEventListener('resize', fitShell)
   void document.fonts.ready.then(fitShell)
-  const brandMark = `<svg class="brand-mark" xmlns="http://www.w3.org/2000/svg" viewBox="588 545 360 363" width="30" height="30" aria-hidden="true" data-tauri-drag-region><g class="mark" fill="var(--accent, #ff7412)"><mask id="dawn-brand-cut" maskUnits="userSpaceOnUse" x="588" y="545" width="360" height="363"><rect x="588" y="545" width="360" height="363" fill="white"/><path fill="black" class="ink" d="M622 644Q615 621 636 621H690Q708 621 715 640L766 780L825 655Q852 585 916 612Q929 619 922 632Q858 618 835 671Q882 637 907 666Q868 655 814 716Q865 681 893 696Q853 696 798 766Q830 734 875 732L818 841Q807 861 790 861H749Q721 861 708 831Z"/></mask><path mask="url(#dawn-brand-cut)" d="M588 630Q588 545 673 545H863Q948 545 948 630V823Q948 908 863 908H673Q588 908 588 823Z"/></g></svg>`
+  const brandMark = `<svg class="brand-mark" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" width="28" height="28" aria-hidden="true" data-tauri-drag-region><rect x="6" y="6" width="108" height="108" rx="24" fill="#131720" stroke="#ff3b30" stroke-width="6"/><polygon points="28,92 56,28 74,28 46,92" fill="#ff3b30"/><polygon points="60,92 78,48 90,48 72,92" fill="#e11d48"/><polygon points="82,28 98,28 92,42 76,42" fill="#f4f6fa"/></svg>`
   app.innerHTML = `
     <div class="app-frame" id="app-frame">
       <div class="titlebar" data-tauri-drag-region>
@@ -990,7 +990,7 @@ function mountShell(): void {
       </div>
 
       <header class="top" data-tauri-drag-region>
-        <div class="brand" data-tauri-drag-region title="VODKA-RDNA, based on VODKA by skuza and VGLALALA">${brandMark}<b data-tauri-drag-region>VODKA-RDNA</b></div>
+        <div class="brand" data-tauri-drag-region title="Redline — based on VGLALALA/vodka-rdna and skuza-oss/vodka (GPL-3.0)">${brandMark}<b data-tauri-drag-region>REDLINE</b></div>
         <nav class="nav" role="tablist" aria-label="${tx('Primary views')}">
           <span class="slab"></span>
           ${primary.map(id => `<button class="nv" id="tab-${id}" role="tab" data-tab="${id}" aria-controls="pane"
@@ -1000,7 +1000,7 @@ function mountShell(): void {
         </nav>
         <div class="grow" data-tauri-drag-region></div>
         <div class="rail-links">
-          <button type="button" class="rail-link releases" data-action="open-link" data-link="releases" aria-label="${tx('VODKA-RDNA releases')}" title="${tx('VODKA-RDNA releases on GitHub (VGLALALA/vodka-rdna)')}">
+          <button type="button" class="rail-link releases" data-action="open-link" data-link="releases" aria-label="${tx('Redline upstream releases')}" title="${tx('Upstream releases on GitHub (VGLALALA/vodka-rdna)')}">
             <span class="rail-link-icon">${icons.download}</span>
             <span class="rail-link-text"><strong>${tx('Releases')}</strong><small>VGLALALA/vodka-rdna</small></span>
           </button>

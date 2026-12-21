@@ -316,7 +316,7 @@ pub struct Theme {
 impl Default for Theme {
     fn default() -> Self {
         Self {
-            preset: "ember".into(),
+            preset: "redline".into(),
             colors: Default::default(),
         }
     }
@@ -635,7 +635,7 @@ impl Config {
         ensure!(
             matches!(
                 self.theme.preset.as_str(),
-                "ember" | "obsidian" | "paper" | "vice" | "ocean" | "leonida" | "zinc" | "chalk"
+                "redline" | "ember" | "obsidian" | "paper" | "vice" | "ocean" | "leonida" | "zinc" | "chalk"
             ),
             "Unknown theme"
         );
@@ -1084,7 +1084,7 @@ mod tests {
             };
             for bytes in [
                 "unstamped",
-                "MZ\0VODKA-BUILD-ID:88d765f72692-20261211220843;",
+                "MZ\0REDLINE-BUILD-ID:88d765f72692-20261211220843;",
             ] {
                 fs::write(&bundled, bytes).unwrap();
                 assert!(!migrate_core_for_build(
@@ -1094,7 +1094,7 @@ mod tests {
                 ));
                 assert_eq!(paths.larp_exe, original);
             }
-            fs::write(&bundled, format!("MZ\0VODKA-BUILD-ID:{current};")).unwrap();
+            fs::write(&bundled, format!("MZ\0REDLINE-BUILD-ID:{current};")).unwrap();
             assert!(migrate_core_for_build(
                 &mut paths,
                 Some(dir.path()),
@@ -1112,7 +1112,7 @@ mod tests {
         fs::write(&legacy, b"old").unwrap();
         fs::write(
             &vodka,
-            format!("MZ\0VODKA-BUILD-ID:{};", env!("VODKA_BUILD_ID")),
+            format!("MZ\0REDLINE-BUILD-ID:{};", env!("VODKA_BUILD_ID")),
         )
         .unwrap();
         let mut paths = Paths {

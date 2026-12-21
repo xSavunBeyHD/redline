@@ -76,8 +76,8 @@ fn choose(configured: &Path, optimized: bool, zen5: bool) -> Result<PathBuf, Str
     }
 }
 
-/// The one release build ID (`VODKA-BUILD-ID:<commit12>-<yyyyMMddHHmmss>;`)
-/// in a program's bytes, as `scripts/build-release.ps1` checks it: `None`
+/// The one release build ID (`REDLINE-BUILD-ID:<commit12>-<yyyyMMddHHmmss>;`)
+/// in a program's bytes, as `scripts/build-custom.ps1` checks it: `None`
 /// without one, or with two different ones. Remembered per path while the
 /// file's length and modification time stay the same: one Play asks several
 /// times, and each read is a whole program of tens of MB.
@@ -105,7 +105,7 @@ pub fn build_id(path: &Path) -> Option<String> {
 }
 
 fn scan_build_id(bytes: &[u8]) -> Option<String> {
-    const TAG: &[u8] = b"VODKA-BUILD-ID:";
+    const TAG: &[u8] = b"REDLINE-BUILD-ID:";
     const LEN: usize = 12 + 1 + 14;
     let mut found: Option<&[u8]> = None;
     let mut rest = bytes;
@@ -196,7 +196,7 @@ mod tests {
 
     /// A stand-in program carrying build ID `id` among other bytes.
     fn program(id: &str) -> Vec<u8> {
-        format!("MZ...VODKA-BUILD-ID:;...VODKA-BUILD-ID:{id};...").into_bytes()
+        format!("MZ...REDLINE-BUILD-ID:;...REDLINE-BUILD-ID:{id};...").into_bytes()
     }
 
     const RELEASE: &str = "efdfc36ffa71-20261216185600";

@@ -36,9 +36,32 @@ export const CORE_TOKEN_KEYS = ['bg', 'surface', 'fg', 'accent'] as const
 
 export const PALETTE_PRESETS: PalettePreset[] = [
   {
+    id: 'redline',
+    backendPreset: 'redline',
+    name: 'Redline',
+    tagline: 'Deep obsidian & racing crimson',
+    scheme: 'dark',
+    tokens: {
+      bg: '#0c0f14',
+      'bg-elevated': '#131720',
+      surface: '#1a1f2b',
+      'surface-hover': '#222838',
+      border: '#252b3b',
+      'border-strong': '#384157',
+      fg: '#f4f6fa',
+      'fg-muted': '#9aa3b5',
+      'fg-subtle': '#68738a',
+      accent: '#e11d48',
+      'accent-fg': '#ffffff',
+      ok: '#34d399',
+      warn: '#fbbf24',
+      danger: '#fb7185',
+    },
+  },
+  {
     id: 'ember',
     backendPreset: 'ember',
-    name: 'VODKA',
+    name: 'Ember (Legacy)',
     tagline: 'Dark volcanic charcoal & orange',
     scheme: 'dark',
     tokens: {
@@ -279,7 +302,7 @@ export function detectActivePreset(theme: Theme): PresetId {
   const found = ALL_PRESETS.find(
     preset => preset.id !== 'ink' && preset.backendPreset === theme.preset,
   )
-  return found ? found.id : 'ember'
+  return found ? found.id : 'redline'
 }
 
 export function hasCustomTokenOverrides(theme: Theme): boolean {

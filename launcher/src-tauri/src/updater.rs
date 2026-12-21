@@ -405,7 +405,7 @@ fn release_by_tag(tag: &str) -> Result<UpdateInfo> {
     Ok(info)
 }
 
-/// Read the release stamp (`VODKA-BUILD-ID:<id>;`) without executing the program.
+/// Read the release stamp (`REDLINE-BUILD-ID:<id>;`) without executing the program.
 pub(crate) fn installed_build_id(path: &Path) -> Option<String> {
     let file = File::open(path).ok()?;
     let meta = file.metadata().ok()?;
@@ -429,11 +429,11 @@ pub(crate) fn installed_build_id(path: &Path) -> Option<String> {
 }
 
 fn build_stamp(exe: &[u8]) -> Result<&[u8]> {
-    ensure!(exe.starts_with(b"MZ"), "Not a VODKA executable");
+    ensure!(exe.starts_with(b"MZ"), "Not a Redline executable");
     let mut stamp = None;
-    for (offset, _) in exe.iter().enumerate().filter(|(_, b)| **b == b'V') {
+    for (offset, _) in exe.iter().enumerate().filter(|(_, b)| **b == b'R') {
         let Some(id) = exe[offset..]
-            .strip_prefix(b"VODKA-BUILD-ID:")
+            .strip_prefix(b"REDLINE-BUILD-ID:")
             .and_then(|tail| tail.get(..28))
         else {
             continue;
@@ -445,7 +445,7 @@ fn build_stamp(exe: &[u8]) -> Result<&[u8]> {
         {
             ensure!(
                 stamp.is_none_or(|prev| prev == id),
-                "Conflicting VODKA build IDs"
+                "Conflicting Redline build IDs"
             );
             stamp = Some(id);
         }
