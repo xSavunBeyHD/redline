@@ -4,7 +4,7 @@
 
 <br />
 
-[![Release](https://img.shields.io/badge/release-v0.1.0-FF3B30?style=flat-square)](https://github.com/xSavunBeyHD/redline/releases/tag/v0.1.0)
+[![Release](https://img.shields.io/badge/release-v0.1.1-FF3B30?style=flat-square)](https://github.com/xSavunBeyHD/redline/releases/tag/v0.1.1)
 [![Platform](https://img.shields.io/badge/platform-Windows%20x64-1A1F2B?style=flat-square&logo=windows&logoColor=F4F6FA)](#quick-start)
 [![GPU](https://img.shields.io/badge/tuned%20for-AMD%20RDNA%202%20%2F%208%20GB-E11D48?style=flat-square&logo=amd&logoColor=white)](#what-makes-redline-different)
 [![License](https://img.shields.io/badge/license-GPL--3.0--or--later-252B3B?style=flat-square)](LICENSE)
@@ -25,7 +25,7 @@ Standard 8 GB VRAM builds quickly overflow Windows' ~6.8–7.0 GB D3D12 budget o
 
 Tested at `1920×1080`, `series-s` profile, `texture_detail=full`, `StreamBudget=2000 MiB`, Windows 11 x64:
 
-| Metric | Initial Baseline (`vodka-rdna` defaults) | **Redline `v0.1.0`** | Improvement |
+| Metric | Initial Baseline (`vodka-rdna` defaults) | **Redline `v0.1.0` / `v0.1.1`** | Improvement |
 | :--- | :---: | :---: | :---: |
 | **`AliasPool` VRAM** | `1,433 MB` | **`488 MB`** | **`−945 MB` (`−66%`)** |
 | **Peak / Avg In-Game VRAM** | `8,107 / 7,500 MB` *(over `7,041 MB` budget)* | **`6,830 / 6,461–6,673 MB`** *(7,070 MB max)* | **Fits inside OS budget** |
@@ -60,14 +60,22 @@ Built in obsidian (`#0C0F14` / `#131720` / `#161B26`) and racing crimson (`#FF3B
 ## Quick Start
 
 1. **Update your AMD Adrenalin driver** to a current release.
-2. **Download** `Redline-v0.1.0-win64.zip` and `SHA256SUMS.txt` from the [v0.1.0 Release](https://github.com/xSavunBeyHD/redline/releases/tag/v0.1.0).
+2. **Download** `Redline-v0.1.1-win64.zip` and `SHA256SUMS.txt` from the [v0.1.1 Release](https://github.com/xSavunBeyHD/redline/releases/tag/v0.1.1).
 3. **Verify the checksum** (PowerShell):
    ```powershell
-   Get-FileHash -Algorithm SHA256 .\Redline-v0.1.0-win64.zip
+   Get-FileHash -Algorithm SHA256 .\Redline-v0.1.1-win64.zip
    Get-Content .\SHA256SUMS.txt
    ```
 4. **Extract** to a standalone folder outside your game directory (e.g. `D:\Redline`).
-5. **Launch** with `play-redline.ps1` pointing to the folder containing `MicrosoftGame.config`:
+5. **Launch with Redline Launcher (recommended GUI):**
+   Run **`redline-launcher.exe`** directly from the extracted folder.
+   - Auto-detects the sibling **`redline.exe`** on first launch.
+   - Deep matte obsidian + crimson left-rail UI: **Play**, **Graphics**, **Display & Input**, **Mods**, **Saves**, and **System**.
+   - Live **VRAM heat bar**, quick quality presets, active RDNA 2 engine tuning badges, native mod toggles, save backups/imports, and filterable live logs.
+   - **Instant-Play:** Launches `redline.exe` immediately without blocking on upstream shader checks once your local `shader-replace\` folder is populated.
+   - Built-in updater locked strictly to **`xSavunBeyHD/redline`** (default English + 13 locales).
+
+6. **CLI alternative (`play-redline.ps1`):**
    ```powershell
    # Standard launch (auto-downloads D3D12 Agility SDK, FSR, and shaders on first run)
    powershell -ExecutionPolicy Bypass -File .\play-redline.ps1 -Game 'D:\Games\YourGameFolder'
