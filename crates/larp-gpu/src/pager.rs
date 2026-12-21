@@ -223,9 +223,26 @@ fn scaled(c: u64, to: u64, own: u64) -> u64 {
 /// after it has set the budgets and has read the pool's for nothing but
 /// that call's arguments, and no hand-out comes before it. A budget is a
 /// multiple of 64 KiB. A target at or above the native pool changes nothing.
+fn env_stream_budget_bytes() -> u64 {
+    std::env::var("LARP_STREAM_BUDGET")
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .filter(|&mb| mb > 0)
+        .map_or(0, |mb| (mb << 20) & !0xFFFF)
+}
+
 fn lower_categories() {
-    let asked = ASKED.load(Relaxed) & !0xFFFF;
-    let source = if asked != 0 { "--stream-budget" } else { "auto for this card's memory" };
+    let cli_asked = ASKED.load(Relaxed) & !0xFFFF;
+    let (asked, source) = if cli_asked != 0 {
+        (cli_asked, "--stream-budget")
+    } else {
+        let env_asked = env_stream_budget_bytes();
+        if env_asked != 0 {
+            (env_asked, "LARP_STREAM_BUDGET")
+        } else {
+            (0, "auto for this card's memory")
+        }
+    };
     let physical = crate::host::host().map_or(0, |h| h.adapter_memory());
     let process = crate::cardmem::figures().map_or(0, |f| f.budget);
     let asked = auto_category_target(asked, process, physical);
