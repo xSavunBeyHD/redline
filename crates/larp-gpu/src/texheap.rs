@@ -100,7 +100,7 @@ const BLOCK: u64 = 64 << 20;
 const BLOCK_COMPACT: u64 = 32 << 20;
 const BLOCK_STREAMING: u64 = 128 << 20;
 
-fn select_block_size(override_mb: Option<&str>, figures: Option<crate::cardmem::Figures>) -> u64 {
+fn select_block_size(override_mb: Option<&str>, figures: Option<crate::cardmem::Figures>, physical: u64) -> u64 {
     if let Some(raw) = override_mb
         && let Ok(mb) = raw.trim().parse::<u64>()
         && (8..=256).contains(&mb)
@@ -109,7 +109,11 @@ fn select_block_size(override_mb: Option<&str>, figures: Option<crate::cardmem::
     }
     match figures {
         Some(f) if f.budget >= 6 << 30 && f.target().saturating_sub(f.used) >= 4 << 30 => {
-            BLOCK_STREAMING
+            if physical != 0 && physical < crate::cardmem::SHARE_UNDER {
+                BLOCK
+            } else {
+                BLOCK_STREAMING
+            }
         }
         Some(_) => BLOCK_COMPACT,
         None => BLOCK,
@@ -143,7 +147,7 @@ fn allocator(host: &crate::host::Host) -> Option<&'static Allocator> {
     // Query budget before entering `OnceLock::get_or_init` to avoid any re-entrancy
     // through `cardmem::look() -> texheap::bytes()`.
     let override_mb = std::env::var("LARP_TEX_BLOCK_MB").ok();
-    let block = select_block_size(override_mb.as_deref(), crate::cardmem::figures());
+    let block = select_block_size(override_mb.as_deref(), crate::cardmem::figures(), host.adapter_memory());
     ALLOCATOR
         .get_or_init(|| {
             // SAFETY: plain queries and object creation; the allocator
@@ -429,7 +433,7 @@ mod tests {
         // target with 308 MiB stranded across 1824 MiB of pooled heaps.
         let budget = 10939 << 20;
         let startup = crate::cardmem::Figures { budget, system: budget, used: 2 << 30 };
-        let block = select_block_size(None, Some(startup));
+        let block = select_block_size(None, Some(startup), 12 << 30);
         assert_eq!(block, 128 << 20);
         let (heaps, taken) = (1824 << 20, 1516 << 20);
         assert!(heaps - taken < 3 * block);
@@ -537,14 +541,20 @@ mod tests {
         let card = |budget, used| Some(crate::cardmem::Figures { budget, used, system: 8 << 30 });
         let small = card(5 << 30, 0);
         let roomy = card(7 << 30, 1 << 30);
-        assert_eq!(select_block_size(None, None), BLOCK);
-        assert_eq!(select_block_size(None, small), BLOCK_COMPACT);
-        assert_eq!(select_block_size(None, roomy), BLOCK_STREAMING);
-        assert_eq!(select_block_size(None, card(7 << 30, 3 << 30)), BLOCK_COMPACT);
-        assert_eq!(select_block_size(None, card(6 << 30, 8 << 30)), BLOCK_COMPACT);
-        assert_eq!(select_block_size(Some(" 8 "), roomy), 8 << 20);
-        assert_eq!(select_block_size(Some("256"), small), 256 << 20);
-        assert_eq!(select_block_size(Some("7"), small), BLOCK_COMPACT);
-        assert_eq!(select_block_size(Some("257"), roomy), BLOCK_STREAMING);
+        let eight_gb = 8 << 30;
+        let twelve_gb = 12 << 30;
+        assert_eq!(select_block_size(None, None, twelve_gb), BLOCK);
+        assert_eq!(select_block_size(None, small, eight_gb), BLOCK_COMPACT);
+        assert_eq!(select_block_size(None, roomy, eight_gb), BLOCK);
+        assert_eq!(select_block_size(None, roomy, twelve_gb), BLOCK_STREAMING);
+        assert_eq!(select_block_size(None, roomy, 0), BLOCK_STREAMING);
+        assert_eq!(select_block_size(None, card(7 << 30, 3 << 30), twelve_gb), BLOCK_COMPACT);
+        assert_eq!(select_block_size(None, card(6 << 30, 8 << 30), twelve_gb), BLOCK_COMPACT);
+        assert_eq!(select_block_size(Some(" 8 "), roomy, eight_gb), 8 << 20);
+        assert_eq!(select_block_size(Some("128"), roomy, eight_gb), BLOCK_STREAMING);
+        assert_eq!(select_block_size(Some("256"), small, eight_gb), 256 << 20);
+        assert_eq!(select_block_size(Some("7"), small, eight_gb), BLOCK_COMPACT);
+        assert_eq!(select_block_size(Some("257"), roomy, eight_gb), BLOCK);
+        assert_eq!(select_block_size(Some("257"), roomy, twelve_gb), BLOCK_STREAMING);
     }
 }
