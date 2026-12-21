@@ -1312,6 +1312,48 @@ fn descriptor_park_enabled() -> bool {
     })
 }
 
+fn descriptor_read_yield_setting(value: Option<&str>) -> bool {
+    !matches!(value.map(str::trim), Some("0"))
+}
+
+/// Whether contending readers in [`read_record`] yield briefly after spinning
+/// before parking in `WaitOnAddress` (`LARP_DESC_READ_YIELD`: default on; `0`
+/// skips the yield phase and restores immediate spin-to-park).
+fn descriptor_read_yield_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = descriptor_read_yield_setting(std::env::var("LARP_DESC_READ_YIELD").ok().as_deref());
+        if !on {
+            tracing::info!("descriptor read: yield phase disabled (LARP_DESC_READ_YIELD=0)");
+        }
+        on
+    })
+}
+
+const READER_SPINS: u32 = 32;
+const READER_YIELDS: u32 = 8;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReaderWait {
+    Spin,
+    Yield,
+    Park,
+}
+
+fn reader_wait_step(spins: u32, yield_enabled: bool, park_enabled: bool) -> (ReaderWait, u32) {
+    if spins < READER_SPINS {
+        (ReaderWait::Spin, spins + 1)
+    } else if yield_enabled && spins < READER_SPINS + READER_YIELDS {
+        (ReaderWait::Yield, spins + 1)
+    } else if park_enabled {
+        (ReaderWait::Park, 0)
+    } else if yield_enabled {
+        (ReaderWait::Yield, READER_SPINS)
+    } else {
+        (ReaderWait::Spin, 0)
+    }
+}
+
 // Usually the writer finishes in a handful of instructions. If it was
 // descheduled, boosted translation threads spinning on its stripe can
 // keep it off the CPU for an entire scheduling quantum. Register only
@@ -1361,13 +1403,25 @@ pub(crate) fn read_record<const N: usize>(handle: u64) -> [u32; N] {
                 }
                 return words;
             }
-        } else if spins >= 32 {
-            if descriptor_park_enabled() {
-                wait_for_writer(stripe, before);
+        } else {
+            let (action, next_spins) = reader_wait_step(
+                spins,
+                descriptor_read_yield_enabled(),
+                descriptor_park_enabled(),
+            );
+            spins = next_spins;
+            #[cfg(feature = "diagnostics")]
+            {
+                again = true;
             }
-            spins = 0;
+            match action {
+                ReaderWait::Spin => std::hint::spin_loop(),
+                ReaderWait::Yield => std::thread::yield_now(),
+                ReaderWait::Park => wait_for_writer(stripe, before),
+            }
+            continue;
         }
-        spins += 1;
+        spins = spins.saturating_add(1);
         #[cfg(feature = "diagnostics")]
         {
             again = true;
@@ -2098,6 +2152,30 @@ mod placed_view_tests {
         assert!(descriptor_park_setting(Some("1")));
         assert!(!descriptor_park_setting(Some("0")));
         assert!(!descriptor_park_setting(Some(" 0 ")));
+    }
+
+    #[test]
+    fn descriptor_read_yield_spins_yields_then_parks_with_zero_kill_switch() {
+        assert!(descriptor_read_yield_setting(None));
+        assert!(descriptor_read_yield_setting(Some("1")));
+        assert!(!descriptor_read_yield_setting(Some("0")));
+        assert!(!descriptor_read_yield_setting(Some(" 0 ")));
+
+        assert_eq!(reader_wait_step(0, true, true), (ReaderWait::Spin, 1));
+        assert_eq!(reader_wait_step(READER_SPINS - 1, true, true), (ReaderWait::Spin, READER_SPINS));
+        assert_eq!(reader_wait_step(READER_SPINS, true, true), (ReaderWait::Yield, READER_SPINS + 1));
+        assert_eq!(
+            reader_wait_step(READER_SPINS + READER_YIELDS - 1, true, true),
+            (ReaderWait::Yield, READER_SPINS + READER_YIELDS),
+        );
+        assert_eq!(reader_wait_step(READER_SPINS + READER_YIELDS, true, true), (ReaderWait::Park, 0));
+        assert_eq!(
+            reader_wait_step(READER_SPINS + READER_YIELDS, true, false),
+            (ReaderWait::Yield, READER_SPINS),
+        );
+        // LARP_DESC_READ_YIELD=0 skips the yield phase completely.
+        assert_eq!(reader_wait_step(READER_SPINS, false, true), (ReaderWait::Park, 0));
+        assert_eq!(reader_wait_step(READER_SPINS, false, false), (ReaderWait::Spin, 0));
     }
 
     #[test]
