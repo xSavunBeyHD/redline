@@ -158,7 +158,7 @@ export const settingCopy: Record<string, SettingCopy> = {
   },
   neuralModel: {
     label: 'Neural rendering files',
-    description: 'The NR package (vodka_nr.dll in the nr folder, from VODKA-RDNA\'s release) and the model, made from your own nvngx_dlssnr.dll 310.9.16 or 310.8.0. Nothing of NVIDIA\'s is downloaded.',
+    description: 'The NR package (vodka_nr.dll in the nr folder, from Redline\'s release) and the model, made from your own nvngx_dlssnr.dll 310.9.16 or 310.8.0. Nothing of NVIDIA\'s is downloaded.',
   },
   neuralReset: {
     label: 'Reset look',
@@ -312,7 +312,7 @@ export const settingCopy: Record<string, SettingCopy> = {
   },
   version: { label: 'Version', description: 'Check for updates, or install an earlier version.' },
   gameDir: { label: 'Game', description: 'The folder with MicrosoftGame.config and the game executable it names.' },
-  larpExe: { label: 'VODKA core' },
+  larpExe: { label: 'Redline core' },
   dataDir: { label: 'Saves and settings' },
   cacheDir: { label: 'Shader cache', description: 'Compiled shaders. Keep it on a fast SSD.' },
   bindings: {
@@ -372,7 +372,7 @@ export const settingCopy: Record<string, SettingCopy> = {
   },
   customEnv: {
     label: 'Custom Environment Variables',
-    description: 'Extra variables for vodka.exe. They come after the launcher\'s own, so they override them.',
+    description: 'Extra variables for redline.exe. They come after the launcher\'s own, so they override them.',
   },
   lazyPipelines: {
     label: 'Compile shaders on demand',
@@ -427,6 +427,6 @@ export const settingCopy: Record<string, SettingCopy> = {
   driverProfile: {
     label: 'NVIDIA driver profile',
     description:
-      'Writes VODKA’s recommended shader settings to the NVIDIA driver. Windows asks for administrator approval.',
+      'Writes Redline’s recommended shader settings to the NVIDIA driver. Windows asks for administrator approval.',
   },
 }

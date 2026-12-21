@@ -248,12 +248,12 @@ function engineBadges(): { label: string; value: string; tone: 'ok' | 'muted' | 
   const f16Val = env.LARP_F16_ALU?.trim().toLowerCase()
   const f16On = f16Val ? ['1', 'on', 'true', 'yes'].includes(f16Val) : false
   return [
-    { label: 'Tiled Alias', value: tiledOn ? 'ON' : 'OFF', tone: tiledOn ? 'ok' : 'muted' },
-    { label: 'Overlap Limit', value: overlapOff ? 'OFF' : 'ON', tone: overlapOff ? 'ok' : 'muted' },
-    { label: 'RT Build Cap', value: rdna2 ? '4' : 'Auto', tone: rdna2 ? 'ok' : 'muted' },
-    { label: 'Desc Yield', value: env.LARP_DESC_READ_YIELD === '0' ? 'OFF' : 'ON', tone: env.LARP_DESC_READ_YIELD === '0' ? 'muted' : 'ok' },
-    { label: 'Smart Trim', value: tight ? 'AUTO' : 'DEFAULT', tone: tight ? 'ok' : 'muted' },
-    { label: 'F16 ALU', value: f16On ? 'EXP ON' : 'OFF', tone: f16On ? 'hot' : 'muted' },
+    { label: t('Tiled Alias'), value: tiledOn ? t('On') : t('Off'), tone: tiledOn ? 'ok' : 'muted' },
+    { label: t('Overlap Limit'), value: overlapOff ? t('Off') : t('On'), tone: overlapOff ? 'ok' : 'muted' },
+    { label: t('RT Build Cap'), value: rdna2 ? '4' : t('Auto'), tone: rdna2 ? 'ok' : 'muted' },
+    { label: t('Desc Yield'), value: env.LARP_DESC_READ_YIELD === '0' ? t('Off') : t('On'), tone: env.LARP_DESC_READ_YIELD === '0' ? 'muted' : 'ok' },
+    { label: t('Smart Trim'), value: tight ? t('Auto') : t('Default'), tone: tight ? 'ok' : 'muted' },
+    { label: t('F16 ALU'), value: f16On ? t('On') : t('Off'), tone: f16On ? 'hot' : 'muted' },
   ]
 }
 
@@ -263,7 +263,7 @@ function renderPlayDashboard(): string {
   const vram = hw?.vramBytes ? formatBytes(hw.vramBytes) : '—'
   const ram = hw?.ramBytes ? formatBytes(hw.ramBytes) : '—'
   const driver = hw?.amdDriver || hw?.driverVersion || '—'
-  const cpu = hw?.cpu?.name ? `${hw.cpu.name} (${t('Compute {0}', hw.cpu.compute.toFixed(1))})` : hw ? `${hw.logicalCores} threads` : 'Detecting…'
+  const cpu = hw?.cpu?.name ? `${hw.cpu.name} (${t('Compute {0}', hw.cpu.compute.toFixed(1))})` : hw ? t('{0} threads', hw.logicalCores) : t('Detecting…')
   const archTag = hw?.arch && hw.arch !== 'unknown' ? hw.arch.toUpperCase() : 'GPU'
   const fit = currentFit()
   const presets = graphicsPresets()
@@ -288,12 +288,12 @@ function renderPlayDashboard(): string {
         <div class="rl-spec-grid">
           <div class="rl-spec"><span>VRAM</span><strong>${esc(vram)}</strong></div>
           <div class="rl-spec"><span>RAM</span><strong>${esc(ram)}</strong></div>
-          <div class="rl-spec"><span>Driver</span><strong>${esc(driver)}</strong></div>
+          <div class="rl-spec"><span>${tx('Driver')}</span><strong>${esc(driver)}</strong></div>
           <div class="rl-spec"><span>CPU</span><strong>${esc(cpu)}</strong></div>
         </div>
       </div>
       <div class="rl-hero-side">
-        ${fit.budget_gb ? renderFitBar(fit, false) : `<div class="rl-vram-empty"><span>VRAM estimate</span><strong>${esc(vram)}</strong><small>${esc(t('Waiting for hardware probe…'))}</small></div>`}
+        ${fit.budget_gb ? renderFitBar(fit, false) : `<div class="rl-vram-empty"><span>${tx('VRAM estimate')}</span><strong>${esc(vram)}</strong><small>${esc(t('Waiting for hardware probe…'))}</small></div>`}
         <div class="rl-status-chips">
           <button type="button" class="rl-mini-stat ${shaderReady ? 'ok' : ''}" data-process="shaders">
             <span>${tx('Shaders')}</span>
