@@ -124,9 +124,9 @@ Starts the game with Redline (redline.exe) using isolated data and cache folders
 .PARAMETER Game
 Game folder (containing MicrosoftGame.config) or game executable. Remembered in play-redline.txt.
 .PARAMETER Console
-series-x (default) or series-s.
+series-s (default, recommended for 8 GB VRAM) or series-x.
 .PARAMETER Resolution
-Optional output size, e.g. 1920x1080 or 2560x1440.
+Output size, default 1920x1080 (e.g. 1280x720, 1920x1080, 2560x1440).
 .PARAMETER FrameRate
 Optional frame rate cap (default 60).
 .PARAMETER StreamBudget
@@ -141,8 +141,8 @@ Skip checking/downloading shaders, D3D12 Agility SDK, and FSR runtimes.
 [CmdletBinding()]
 param(
     [string]$Game,
-    [ValidateSet('series-x', 'series-s')] [string]$Console = 'series-x',
-    [string]$Resolution,
+    [ValidateSet('series-x', 'series-s')] [string]$Console = 'series-s',
+    [string]$Resolution = '1920x1080',
     [ValidateRange(20, 240)] [int]$FrameRate = 60,
     [int]$StreamBudget = 0,
     [int]$CardBudget = 0,
@@ -213,6 +213,7 @@ try {
     if ($StreamBudget -gt 0) { $argsList += @('--stream-budget', "$StreamBudget") }
     if ($CardBudget -gt 0) { $argsList += @('--card-budget', "$CardBudget") }
 
+    Write-Host "Redline mode : $Console @ $Resolution (cap ${FrameRate} FPS)"
     Write-Host "Redline data : $env:LARP_DATA_DIR"
     Write-Host "Redline cache: $env:LARP_CACHE_DIR"
     & $exe @argsList
