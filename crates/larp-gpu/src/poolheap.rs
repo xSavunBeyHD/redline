@@ -627,8 +627,22 @@ fn try_layout(
     // of a reserved texture mapped (3D textures need the third tier).
     let tier = options.TiledResourcesTier.0;
     // (Measured on Windows NVIDIA only: AMD and Wine keep the placed layout
-    // until they are tried, CONTRIBUTING.md Rule 2.)
-    let tiled = alias_tiled() && one_heap && tier >= D3D12_TILED_RESOURCES_TIER_2.0 && !host.is_amd() && !crate::host::on_wine();
+    // until they are tried, CONTRIBUTING.md Rule 2. `LARP_ALIAS_TILED_AMD=1`
+    // opts AMD in for live validation.)
+    let tiled = alias_tiled_allowed(
+        alias_tiled(),
+        alias_tiled_amd(),
+        one_heap,
+        tier,
+        host.is_amd(),
+        crate::host::on_wine(),
+    );
+    if host.is_amd() && tiled {
+        static LOGGED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+        LOGGED.get_or_init(|| {
+            tracing::info!(tier, "alias pool: using tiled layout on AMD (LARP_ALIAS_TILED_AMD=1)");
+        });
+    }
     let mut ones: Vec<One> = Vec::new();
     let mut by_page: HashMap<[usize; 2], Vec<usize>> = HashMap::new();
     // Each member's pages, in address order, each once.
@@ -1136,6 +1150,37 @@ fn alias_tiled() -> bool {
     })
 }
 
+fn parse_alias_tiled_amd(value: Option<&str>) -> bool {
+    matches!(
+        value.map(|v| v.trim().to_ascii_lowercase()).as_deref(),
+        Some("1" | "on" | "true" | "yes")
+    )
+}
+
+fn alias_tiled_allowed(
+    tiled_env: bool,
+    amd_opt_in: bool,
+    one_heap: bool,
+    tier: i32,
+    is_amd: bool,
+    on_wine: bool,
+) -> bool {
+    tiled_env && one_heap && tier >= D3D12_TILED_RESOURCES_TIER_2.0 && (!is_amd || amd_opt_in) && !on_wine
+}
+
+/// Opt-in flag to allow 64 KiB reserved/tiled alias-pool layout on AMD Windows
+/// GPUs (`LARP_ALIAS_TILED_AMD=1`; default off until validated on RX 6600).
+fn alias_tiled_amd() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = parse_alias_tiled_amd(std::env::var("LARP_ALIAS_TILED_AMD").ok().as_deref());
+        if on {
+            tracing::info!("alias pool: AMD tiled layout opted in (LARP_ALIAS_TILED_AMD=1)");
+        }
+        on
+    })
+}
+
 /// Whether the alias pool's heaps are kept at `D3D12_RESIDENCY_PRIORITY_HIGH`
 /// (`LARP_RESIDENCY_ALIAS_POOL`: unset or anything but `0` is on), on every card.
 fn alias_pool_high() -> bool {
@@ -1539,6 +1584,33 @@ mod tiled_layout_tests {
         assert_eq!(reserved_desc(&texture).Alignment, 0);
         let buffer = buffer_desc(1 << 16);
         assert_eq!(reserved_desc(&buffer).Layout, buffer.Layout);
+    }
+
+    #[test]
+    fn alias_tiled_amd_is_opt_in_and_respects_tier_and_wine_guards() {
+        let t1 = windows::Win32::Graphics::Direct3D12::D3D12_TILED_RESOURCES_TIER_1.0;
+        let t2 = windows::Win32::Graphics::Direct3D12::D3D12_TILED_RESOURCES_TIER_2.0;
+        let t4 = windows::Win32::Graphics::Direct3D12::D3D12_TILED_RESOURCES_TIER_4.0;
+
+        for unset in [None, Some(""), Some("0"), Some("off"), Some("false"), Some("auto")] {
+            assert!(!parse_alias_tiled_amd(unset), "{unset:?}");
+        }
+        for on in [Some("1"), Some("on"), Some("TRUE"), Some(" yes ")] {
+            assert!(parse_alias_tiled_amd(on), "{on:?}");
+        }
+
+        // AMD stays on placed layout by default, opts in with LARP_ALIAS_TILED_AMD=1.
+        assert!(!alias_tiled_allowed(true, false, true, t4, true, false));
+        assert!(alias_tiled_allowed(true, true, true, t2, true, false));
+        assert!(alias_tiled_allowed(true, true, true, t4, true, false));
+        // Existing guards still apply even when opted in.
+        assert!(!alias_tiled_allowed(false, true, true, t4, true, false));
+        assert!(!alias_tiled_allowed(true, true, false, t4, true, false));
+        assert!(!alias_tiled_allowed(true, true, true, t1, true, false));
+        assert!(!alias_tiled_allowed(true, true, true, t4, true, true));
+        // Non-AMD unchanged.
+        assert!(alias_tiled_allowed(true, false, true, t2, false, false));
+        assert!(!alias_tiled_allowed(true, false, true, t2, false, true));
     }
 
     #[test]
