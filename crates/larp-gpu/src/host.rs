@@ -2042,6 +2042,26 @@ fn create() -> windows::core::Result<Host> {
             let asked = std::env::var("LARP_HOST_WAVE").ok().and_then(|v| v.trim().parse::<u32>().ok());
             larp_shader::emit::set_host_max_wave(asked.filter(|w| *w == 32 || *w == 64).unwrap_or(o1.WaveLaneCountMax));
         }
+        {
+            use windows::Win32::Graphics::Direct3D12::{
+                D3D12_FEATURE_D3D12_OPTIONS4, D3D12_FEATURE_DATA_D3D12_OPTIONS4,
+            };
+            let mut o4 = D3D12_FEATURE_DATA_D3D12_OPTIONS4::default();
+            let native16 = device
+                .CheckFeatureSupport(
+                    D3D12_FEATURE_D3D12_OPTIONS4,
+                    (&raw mut o4).cast(),
+                    size_of_val(&o4) as u32,
+                )
+                .is_ok()
+                && o4.Native16BitShaderOpsSupported.as_bool();
+            larp_shader::emit::set_native_16bit_supported(native16);
+            tracing::info!(
+                supported = native16,
+                active = larp_shader::emit::f16_alu_enabled(),
+                "host device: native 16-bit shader ops (LARP_F16_ALU)"
+            );
+        }
         let messages = debug
             .then(|| device.cast::<ID3D12InfoQueue>().ok())
             .flatten();
