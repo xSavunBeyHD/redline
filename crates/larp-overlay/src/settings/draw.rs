@@ -17,6 +17,8 @@ pub(super) fn panel(view: &SettingsView, theme: &Theme, scale: f32, opacity: u32
     }
     footer(&mut canvas, theme, view);
     canvas.outline(PANEL, 10.0, 1.0, theme.line);
+    // Crisp crimson racing accent bar along the top edge.
+    canvas.fill(Rect::new(24.0, 0.0, SIZE.width - 48.0, 2.0), Theme::REDLINE_STRIPE);
     canvas.finish(10.0)
 }
 
@@ -30,12 +32,13 @@ fn centred(c: &mut Canvas, rect: Rect, s: &str, style: TextStyle, colour: Rgb) {
 }
 
 fn header(c: &mut Canvas, t: &Theme, view: &SettingsView) {
-    widgets::logo(c, t, Point::new(LOGO.x, LOGO.y), LOGO.width);
+    widgets::wordmark(c, t, Point::new(LOGO.x, LOGO.y), LOGO.height);
     for (i, rect) in tabs(view) {
         let colour = if i == view.tab {
-            widgets::accent_slab(c, t, slab(rect));
-            t.on_accent
+            widgets::tab_underline(c, t, rect);
+            t.fg
         } else if view.hover == Some(Target::Tab(i)) {
+            c.rounded(rect, 6.0, t.hover);
             t.fg
         } else {
             t.muted
@@ -236,7 +239,7 @@ fn footer(c: &mut Canvas, t: &Theme, view: &SettingsView) {
     c.fill(rule(FOOT.x, FOOT.y, FOOT.right()), t.line);
     let style = TextStyle::new(Face::SemiBold, 14.0);
     let y = FOOT.center().y;
-    let version = fit(&format!("VODKA-RDNA {}", view.version), style, 240.0);
+    let version = fit(&format!("REDLINE {}", view.version), style, 240.0);
     let left = EDGE + text(c, EDGE, y, &version, style, t.muted) + 22.0;
     let mut x = FOOT.right() - EDGE;
     for hint in view.hints.iter().rev() {

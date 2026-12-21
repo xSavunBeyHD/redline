@@ -18,57 +18,61 @@ fn centered(canvas: &mut Canvas, rect: Rect, label: &str, style: TextStyle, colo
     canvas.text(Point::new(x, y), &label, style, colour);
 }
 
-/// The VODKA mark, a rounded square `size` wide.
+/// The Redline mark: a rounded obsidian badge with dual diagonal racing-red
+/// speed slashes and a crisp off-white tachometer needle bar.
 pub fn logo(canvas: &mut Canvas, theme: &Theme, at: Point, size: f32) {
-    // Keep the two closed paths in the original SVG's coordinates.
-    enum Edge {
-        Line(i16, i16),
-        Quad(i16, i16, i16, i16),
-    }
-    use Edge::{Line, Quad};
-    const SQUARE: &[Edge] = &[
-        Line(588, 630), Quad(588, 545, 673, 545), Line(863, 545), Quad(948, 545, 948, 630),
-        Line(948, 823), Quad(948, 908, 863, 908), Line(673, 908), Quad(588, 908, 588, 823),
-    ];
-    const GLYPH: &[Edge] = &[
-        Line(622, 644), Quad(615, 621, 636, 621), Line(690, 621), Quad(708, 621, 715, 640),
-        Line(766, 780), Line(825, 655), Quad(852, 585, 916, 612), Quad(929, 619, 922, 632),
-        Quad(858, 618, 835, 671), Quad(882, 637, 907, 666), Quad(868, 655, 814, 716),
-        Quad(865, 681, 893, 696), Quad(853, 696, 798, 766), Quad(830, 734, 875, 732),
-        Line(818, 841), Quad(807, 861, 790, 861), Line(749, 861), Quad(721, 861, 708, 831),
-    ];
-    const STEPS: usize = 8;
     if !size.is_finite() || size <= 0.0 {
         return;
     }
-    // viewBox="588 545 360 363", centred in a square viewport.
-    let scale = size / 363.0;
-    let point = |x, y| Point::new(at.x + (f32::from(x) - 586.5) * scale, at.y + (f32::from(y) - 545.0) * scale);
-    let mut points = Vec::with_capacity(GLYPH.len() * STEPS);
-    for (path, colour) in [(SQUARE, theme.accent), (GLYPH, theme.on_accent)] {
-        points.clear();
-        let mut start = at;
-        for edge in path {
-            match *edge {
-                Line(x, y) => {
-                    start = point(x, y);
-                    points.push(start);
-                }
-                Quad(cx, cy, x, y) => {
-                    let control = point(cx, cy);
-                    let end = point(x, y);
-                    for i in 1..=STEPS {
-                        let t = i as f32 / STEPS as f32;
-                        let u = 1.0 - t;
-                        let quad = |a, b, c| u * u * a + 2.0 * u * t * b + t * t * c;
-                        points.push(Point::new(quad(start.x, control.x, end.x), quad(start.y, control.y, end.y)));
-                    }
-                    start = end;
-                }
-            }
-        }
-        canvas.polygon(&points, colour);
-    }
+    let badge = Rect::new(at.x, at.y, size, size);
+    let radius = (size * 0.24).max(3.0);
+    canvas.rounded(badge, radius, theme.panel);
+    canvas.outline(badge, radius, (size * 0.055).max(1.0), Theme::REDLINE_STRIPE);
+
+    // Coordinates normalized to a 0..1 square inside the badge.
+    let p = |x: f32, y: f32| Point::new(at.x + x * size, at.y + y * size);
+    // Primary crimson speed slash.
+    canvas.polygon(
+        &[p(0.22, 0.78), p(0.46, 0.22), p(0.62, 0.22), p(0.38, 0.78)],
+        Theme::REDLINE_STRIPE,
+    );
+    // Secondary trailing accent slash.
+    canvas.polygon(
+        &[p(0.50, 0.78), p(0.66, 0.40), p(0.76, 0.40), p(0.60, 0.78)],
+        theme.accent,
+    );
+    // High-contrast rev-limit dot/bar at upper right.
+    canvas.polygon(
+        &[p(0.69, 0.22), p(0.83, 0.22), p(0.78, 0.34), p(0.64, 0.34)],
+        theme.fg,
+    );
+}
+
+/// The Redline icon plus geometric `REDLINE` wordmark and a thin crimson rev
+/// underline; returns the total width consumed.
+pub fn wordmark(canvas: &mut Canvas, theme: &Theme, at: Point, height: f32) -> f32 {
+    logo(canvas, theme, at, height);
+    let style = TextStyle::new(Face::ItalicBlack, (height * 0.62).max(12.0));
+    let label = "REDLINE";
+    let text_x = at.x + height + 8.0;
+    let y = text::baseline(at.y + height / 2.0 - 1.0, style);
+    let w = canvas.text(Point::new(text_x, y), label, style, theme.fg);
+    // Thin geometric crimson speed/rev line under the wordmark.
+    let line_y = at.y + height - 2.0;
+    let line_h = 2.0;
+    canvas.fill(Rect::new(text_x, line_y, w * 0.72, line_h), Theme::REDLINE_STRIPE);
+    canvas.fill(Rect::new(text_x + w * 0.76, line_y, w * 0.24, line_h), theme.fg);
+    height + 8.0 + w
+}
+
+/// Crisp active-tab indicator for Redline: subtle obsidian highlight pill with
+/// a sharp crimson underline bar.
+pub fn tab_underline(canvas: &mut Canvas, theme: &Theme, rect: Rect) {
+    canvas.rounded(rect, 6.0, theme.surface);
+    let bar_w = (rect.width - 14.0).max(16.0);
+    let bar_x = rect.center().x - bar_w / 2.0;
+    let bar_y = rect.bottom() - 2.5;
+    canvas.fill(Rect::new(bar_x, bar_y, bar_w, 2.5), Theme::REDLINE_STRIPE);
 }
 
 const CAP_STYLE: TextStyle = TextStyle::new(Face::SemiBold, 12.0);

@@ -227,7 +227,7 @@ fn menu_hud_and_notices_share_background_opacity() {
         headline: "Preparing shaders".into(), detail: None, done: Some((1, 2)), warning: None,
     };
     let perf = PerfView { fps: Some(60.0), frames_ms: vec![16.7; 120], ..Default::default() };
-    for preset in ["paper", "ember"] {
+    for preset in ["redline", "paper", "ember"] {
         let theme = Theme::parse(preset);
         for (opacity, alpha) in [(40, 102), (80, 204), (100, 255)] {
             for p in [

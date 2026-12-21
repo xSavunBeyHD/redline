@@ -13,8 +13,10 @@ impl Layout<'_> {
                 Block::Header(version) => {
                     widgets::logo(&mut canvas, t, Point::new(r.x, r.y), ROW);
                     let brand = TextStyle::new(Face::ItalicBlack, 15.0);
-                    let end = left(&mut canvas, r.x + ROW + 7.0, y, "VODKA-RDNA", brand, t.fg);
-                    let version = fit(version, VALUE, r.right() - end - 10.0);
+                    let end = left(&mut canvas, r.x + ROW + 7.0, y, "REDLINE", brand, t.fg);
+                    // Minimal crimson rev-line tick right after the wordmark.
+                    canvas.fill(Rect::new(end + 6.0, y - 1.0, 12.0, 2.0), Theme::REDLINE_STRIPE);
+                    let version = fit(version, VALUE, (r.right() - end - 24.0).max(0.0));
                     right(&mut canvas, r.right(), y, &version, VALUE, t.muted);
                 }
                 Block::Rate { displayed, real } => rate(&mut canvas, t, r, displayed, real),
@@ -53,6 +55,7 @@ impl Layout<'_> {
             }
         }
         canvas.outline(Rect::new(0.0, 0.0, self.size.width, self.size.height), 10.0, 1.0, t.line);
+        canvas.fill(Rect::new(16.0, 0.0, self.size.width - 32.0, 2.0), Theme::REDLINE_STRIPE);
         canvas.finish(10.0)
     }
 }

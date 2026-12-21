@@ -12,6 +12,7 @@ const FOOT_HEIGHT: f32 = 52.0;
 pub(super) const FOOT: Rect = Rect::new(0.0, SIZE.height - FOOT_HEIGHT, SIZE.width, FOOT_HEIGHT);
 const MARK: f32 = 28.0;
 pub(super) const LOGO: Rect = Rect::new(EDGE, (LEAD.y - MARK) / 2.0, MARK, MARK);
+pub(super) const BRAND_WIDTH: f32 = 114.0;
 const CLOSE_WIDTH: f32 = 102.0;
 const TAB_HEIGHT: f32 = 36.0;
 pub(super) const CLOSE: Rect =
@@ -24,10 +25,10 @@ pub(super) const BODY: TextStyle = TextStyle::new(Face::Regular, 14.5);
 
 pub(super) fn tabs(view: &SettingsView) -> impl Iterator<Item = (usize, Rect)> + '_ {
     const GAP: f32 = 2.0;
-    let mut x = LOGO.right() + 16.0;
+    let mut x = LOGO.x + BRAND_WIDTH + 14.0;
     view.tabs.iter().enumerate().map(move |(i, name)| {
         let available = (CLOSE.x - x) / (view.tabs.len() - i) as f32 - GAP;
-        let width = (measure(name, TAB) + 32.0).min(available.max(0.0));
+        let width = (measure(name, TAB) + 28.0).min(available.max(0.0));
         let rect = Rect::new(x, CLOSE.y, width, CLOSE.height);
         x = rect.right() + GAP;
         (i, rect)
@@ -186,10 +187,6 @@ pub(super) fn label(setting: &Setting, control: Rect) -> Label {
 }
 
 pub(super) const DOT_RADIUS: f32 = 3.5;
-
-pub(super) fn slab(tab: Rect) -> Rect {
-    Rect { x: tab.x + 3.0, width: (tab.width - 6.0).max(0.0), ..tab }
-}
 
 pub(super) fn rule(x: f32, y: f32, right: f32) -> Rect {
     Rect::new(x, y, right - x, 1.0)

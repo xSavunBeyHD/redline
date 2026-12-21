@@ -89,6 +89,29 @@ impl Theme {
         }
     }
 
+    /// Redline default: deep matte obsidian with AMD racing crimson accents.
+    pub const REDLINE: Self = Self {
+        bg: Rgb::hex(0x0c0f14),
+        panel: Rgb::hex(0x131720),
+        surface: Rgb::hex(0x1a1f2b),
+        hover: Rgb::hex(0x222838),
+        line: Rgb::hex(0x252b3b),
+        line_strong: Rgb::hex(0x384157),
+        fg: Rgb::hex(0xf4f6fa),
+        muted: Rgb::hex(0x9aa3b5),
+        subtle: Rgb::hex(0x68738a),
+        accent: Rgb::hex(0xe11d48),
+        on_accent: Rgb::hex(0xffffff),
+        ok: Rgb::hex(0x34d399),
+        warn: Rgb::hex(0xfbbf24),
+        on_warn: Rgb::hex(0x1a1200),
+        danger: Rgb::hex(0xfb7185),
+    };
+
+    /// Bright racing-red highlight used for the minimal vector redline slash
+    /// and active-tab underline.
+    pub const REDLINE_STRIPE: Rgb = Rgb::hex(0xff3b30);
+
     pub const EMBER: Self = Self {
         bg: Rgb::hex(0x0c0b0a),
         panel: Rgb::hex(0x141210),
@@ -251,16 +274,17 @@ impl Theme {
         danger: Rgb::hex(0xffffff),
     };
 
-    /// The launcher sends `ember;accent=#f97316;...`. A named preset resets
+    /// The launcher sends `redline;accent=#e11d48;...`. A named preset resets
     /// the palette. Apply overrides before choosing text for the coloured fills.
     pub fn parse(spec: &str) -> Self {
-        let mut theme = Self::EMBER;
+        let mut theme = Self::REDLINE;
         for part in spec.split(';') {
             let (key, value) = part.split_once('=').unwrap_or(("preset", part));
             let value = value.trim();
             let key = key.trim().to_ascii_lowercase();
             if key == "preset" {
                 theme = match value.to_ascii_lowercase().as_str() {
+                    "redline" => Self::REDLINE,
                     "ember" => Self::EMBER,
                     "obsidian" => Self::OBSIDIAN,
                     "paper" => Self::PAPER,
@@ -302,8 +326,8 @@ impl Theme {
 mod tests {
     use super::*;
 
-    const PRESETS: [&str; 9] = [
-        "ember", "obsidian", "paper", "vice", "ocean", "leonida", "zinc", "chalk", "ink",
+    const PRESETS: [&str; 10] = [
+        "redline", "ember", "obsidian", "paper", "vice", "ocean", "leonida", "zinc", "chalk", "ink",
     ];
 
     #[test]
@@ -407,7 +431,7 @@ mod tests {
 
     #[test]
     fn ignores_unknown_and_malformed_values() {
-        assert_eq!(Theme::parse("unknown"), Theme::EMBER);
+        assert_eq!(Theme::parse("unknown"), Theme::REDLINE);
         let spec = "ink;;junk;fg=#abc;bg=1€23;warn=+00123;foo=#123456;preset=missing;ok=#000000ff";
         assert_eq!(Theme::parse(spec), Theme::INK);
     }
