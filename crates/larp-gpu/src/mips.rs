@@ -2131,20 +2131,50 @@ const SMALL_KEPT_BYTES: u64 = 256 << 10;
 /// spike does not drop every kept texture, and textures of 256 KiB or less
 /// are dropped last. Off by default. (From the jaxe fork, GPL-3.0-or-later.)
 fn smart_trim() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| {
-        let on = parse_switch(std::env::var("LARP_SMART_TRIM").ok().as_deref());
-        if on {
+    static ENV: OnceLock<Option<bool>> = OnceLock::new();
+    static LOGGED: OnceLock<()> = OnceLock::new();
+    let asked = *ENV.get_or_init(|| parse_switch_override(std::env::var("LARP_SMART_TRIM").ok().as_deref()));
+    let (on, auto) = match asked {
+        Some(on) => (on, false),
+        None => (auto_rdna2_tight().unwrap_or(false), true),
+    };
+    if on {
+        LOGGED.get_or_init(|| {
             tracing::info!(
+                auto,
                 "kept mip levels: trim goal capped at max(heaps/4, 256 MB), textures <= 256 KB dropped last (LARP_SMART_TRIM)"
             );
-        }
-        on
-    })
+        });
+    }
+    on
 }
 
-fn parse_switch(value: Option<&str>) -> bool {
-    value.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true"))
+fn parse_switch_override(value: Option<&str>) -> Option<bool> {
+    match value?.trim().to_ascii_lowercase().as_str() {
+        "1" | "on" | "true" | "yes" => Some(true),
+        "0" | "off" | "false" | "no" => Some(false),
+        _ => None,
+    }
+}
+
+/// Default on RDNA 2 cards running under a tight VRAM budget (e.g. RX 6600 8 GB).
+fn rdna2_tight_default(rdna2: bool, tight: bool) -> bool {
+    rdna2 && tight
+}
+
+/// Latches the automatic RDNA 2 tight-budget default only once the host adapter
+/// and DXGI budget figures are both available so an early call cannot stick at `false`.
+fn auto_rdna2_tight() -> Option<bool> {
+    static AUTO: OnceLock<bool> = OnceLock::new();
+    if let Some(&on) = AUTO.get() {
+        return Some(on);
+    }
+    if crate::host::host().is_none() || crate::cardmem::figures().is_none() {
+        return None;
+    }
+    Some(*AUTO.get_or_init(|| {
+        rdna2_tight_default(larp_shader::emit::host_is_rdna2(), crate::cardmem::tight_budget())
+    }))
 }
 
 /// The free space [`Store::trim`] makes for `asked`: with `smart`, at most
@@ -2198,27 +2228,48 @@ impl ViewResidencyConfig {
 /// doubles its grace (up to 4x). Off by default. (From the jaxe fork,
 /// GPL-3.0-or-later.)
 fn view_residency() -> ViewResidencyConfig {
-    static CFG: OnceLock<ViewResidencyConfig> = OnceLock::new();
-    *CFG.get_or_init(|| {
-        let cfg = parse_view_residency(
+    static ENV: OnceLock<(Option<bool>, u64, u32)> = OnceLock::new();
+    static LOGGED: OnceLock<()> = OnceLock::new();
+    let &(asked, unseen_frames, keep_levels) = ENV.get_or_init(|| {
+        let asked = parse_switch_override(std::env::var("LARP_VIEW_RESIDENCY").ok().as_deref());
+        let cfg = parse_view_residency_for(
             std::env::var("LARP_VIEW_RESIDENCY").ok().as_deref(),
             std::env::var("LARP_VIEW_UNSEEN_FRAMES").ok().as_deref(),
             std::env::var("LARP_VIEW_KEEP_LEVELS").ok().as_deref(),
+            false,
         );
-        if cfg.enabled {
+        (asked, cfg.unseen_frames, cfg.keep_levels)
+    });
+    let (enabled, auto) = match asked {
+        Some(on) => (on, false),
+        None => (auto_rdna2_tight().unwrap_or(false), true),
+    };
+    if enabled {
+        LOGGED.get_or_init(|| {
             tracing::info!(
-                unseen_frames = cfg.unseen_frames,
-                keep_levels = cfg.keep_levels,
+                auto,
+                unseen_frames,
+                keep_levels,
                 "kept mip levels: unseen fine textures dropped early (LARP_VIEW_RESIDENCY)"
             );
-        }
-        cfg
-    })
+        });
+    }
+    ViewResidencyConfig { enabled, unseen_frames, keep_levels }
 }
 
+#[cfg(test)]
 fn parse_view_residency(enabled: Option<&str>, unseen: Option<&str>, keep_levels: Option<&str>) -> ViewResidencyConfig {
+    parse_view_residency_for(enabled, unseen, keep_levels, false)
+}
+
+fn parse_view_residency_for(
+    enabled: Option<&str>,
+    unseen: Option<&str>,
+    keep_levels: Option<&str>,
+    default_on: bool,
+) -> ViewResidencyConfig {
     ViewResidencyConfig {
-        enabled: parse_switch(enabled),
+        enabled: parse_switch_override(enabled).unwrap_or(default_on),
         unseen_frames: unseen
             .and_then(|v| v.trim().parse::<u64>().ok())
             .map_or(DEFAULT_VIEW_UNSEEN_FRAMES, |n| n.clamp(1, MAX_VIEW_UNSEEN_FRAMES)),
@@ -2303,6 +2354,28 @@ mod kept_tier_tests {
         assert_eq!((all.unseen_frames, all.keep_levels), (1, 0));
         assert_eq!(kept_tier(4 << 20, 3, false, false, all), TIER_FINE);
         assert!(!parse_view_residency(Some("auto"), None, None).enabled);
+    }
+
+    #[test]
+    fn rdna2_tight_budget_enables_smart_trim_and_view_residency_with_env_override() {
+        assert!(rdna2_tight_default(true, true));
+        assert!(!rdna2_tight_default(true, false));
+        assert!(!rdna2_tight_default(false, true));
+        assert!(!rdna2_tight_default(false, false));
+
+        for unset_or_auto in [None, Some(""), Some("auto"), Some("default")] {
+            assert!(parse_view_residency_for(unset_or_auto, None, None, true).enabled);
+            assert!(!parse_view_residency_for(unset_or_auto, None, None, false).enabled);
+            assert_eq!(parse_switch_override(unset_or_auto), None);
+        }
+        for off in [Some("0"), Some("off"), Some("FALSE"), Some("no")] {
+            assert!(!parse_view_residency_for(off, None, None, true).enabled);
+            assert_eq!(parse_switch_override(off), Some(false));
+        }
+        for on in [Some("1"), Some("on"), Some("True"), Some("yes")] {
+            assert!(parse_view_residency_for(on, None, None, false).enabled);
+            assert_eq!(parse_switch_override(on), Some(true));
+        }
     }
 }
 
