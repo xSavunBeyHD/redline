@@ -1196,6 +1196,12 @@ fn alias_tiled_amd(rdna2: bool) -> bool {
     on
 }
 
+/// Whether AMD tiled alias pool layout is effectively enabled right now.
+pub(crate) fn alias_tiled_enabled() -> bool {
+    let rdna2 = larp_shader::emit::host_is_rdna2();
+    alias_tiled() && alias_tiled_amd(rdna2) && !cfg!(target_os = "linux")
+}
+
 /// Whether the alias pool's heaps are kept at `D3D12_RESIDENCY_PRIORITY_HIGH`
 /// (`LARP_RESIDENCY_ALIAS_POOL`: unset or anything but `0` is on), on every card.
 fn alias_pool_high() -> bool {

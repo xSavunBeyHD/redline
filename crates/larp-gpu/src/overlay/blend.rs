@@ -15,6 +15,7 @@ cbuffer Params : register(b0) {
     int2 origin;
     float paper_white_nits;
     uint linear_output;
+    float alpha;
 };
 float4 corner(uint i : SV_VertexID) : SV_Position {
     return float4((i & 1) * 4.0 - 1.0, 1.0 - (i >> 1) * 4.0, 0.0, 1.0);
@@ -40,7 +41,7 @@ float4 texel(float4 at : SV_Position) : SV_Target {
         float3 linear709 = (straight <= 0.04045) ? straight / 12.92 : pow((straight + 0.055) / 1.055, 2.4);
         col.rgb = linear709 * col.a;
     }
-    return col;
+    return col * saturate(alpha);
 }
 "#;
 
@@ -101,7 +102,7 @@ impl Pass {
                     Constants: D3D12_ROOT_CONSTANTS {
                         ShaderRegister: 0,
                         RegisterSpace: 0,
-                        Num32BitValues: 4,
+                        Num32BitValues: 5,
                     },
                 },
                 ShaderVisibility: D3D12_SHADER_VISIBILITY_PIXEL,
@@ -232,10 +233,32 @@ impl Pass {
 }
 
 impl View<'_> {
-    pub fn draw(&self, list: &ID3D12GraphicsCommandList, fit: Fit, size: (u32, u32), format: DXGI_FORMAT, white: f32) {
-        let (x, y) = (fit.x, fit.y);
+    pub fn draw(
+        &self, list: &ID3D12GraphicsCommandList, fit: Fit, size: (u32, u32),
+        format: DXGI_FORMAT, white: f32, dy: i32, alpha: f32,
+    ) {
+        let x = fit.x as i32;
+        let y = fit.y as i32 + dy;
         let (w, h) = size;
-        let constants = [x, y, white.to_bits(), u32::from(format == DXGI_FORMAT_R16G16B16A16_FLOAT)];
+        let alpha = alpha.clamp(0.0, 1.0);
+        if alpha <= 0.0 || w == 0 || h == 0 {
+            return;
+        }
+        let constants = [
+            x as u32,
+            y as u32,
+            white.to_bits(),
+            u32::from(format == DXGI_FORMAT_R16G16B16A16_FLOAT),
+            alpha.to_bits(),
+        ];
+        // D3D12 scissor rects must be non-negative and ordered.
+        let left = x.max(0);
+        let top = y.max(0);
+        let right = x.saturating_add(w as i32).max(left);
+        let bottom = y.saturating_add(h as i32).max(top);
+        if right <= left || bottom <= top {
+            return;
+        }
         // SAFETY: begin bound the heap and target. The panel's texture is
         // shader-readable and the caller retains its view through retirement.
         unsafe {
@@ -247,9 +270,7 @@ impl View<'_> {
                 TopLeftX: x as f32, TopLeftY: y as f32, Width: w as f32, Height: h as f32,
                 MinDepth: 0.0, MaxDepth: 1.0,
             }]);
-            list.RSSetScissorRects(&[RECT {
-                left: x as i32, top: y as i32, right: (x + w) as i32, bottom: (y + h) as i32,
-            }]);
+            list.RSSetScissorRects(&[RECT { left, top, right, bottom }]);
             list.DrawInstanced(3, 1, 0, 0);
         }
     }

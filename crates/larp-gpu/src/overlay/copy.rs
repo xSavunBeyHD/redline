@@ -220,11 +220,13 @@ impl Drop for Batch {
     }
 }
 
-/// A panel to draw on this present, where it was fitted.
+/// A panel to draw on this present, where it was fitted, and its motion.
 struct Chosen {
     place: Place,
     panel: Arc<Prepared>,
-    job: Arc<Job>,
+    job: Option<Arc<Job>>,
+    dy: i32,
+    alpha: f32,
 }
 
 /// The panels to draw over a `width` x `height` output, in order. Each
@@ -259,7 +261,28 @@ fn choose(host: &Host, width: u32, height: u32) -> Vec<Chosen> {
             Place::Top => room.top_bottom = panel.fit.y + f.Height,
             Place::Middle | Place::Alert => {}
         }
-        chosen.push(Chosen { place, panel, job });
+        let (dy, alpha) = if place == Place::Middle {
+            let (alpha, dy, _) = super::places::menu_motion(panel.fit.scale);
+            (dy, alpha)
+        } else {
+            (0, 1.0)
+        };
+        chosen.push(Chosen { place, panel, job: Some(job), dy, alpha });
+    }
+    // Smooth close fade for F10 after hit targets were already retired.
+    if !menu {
+        let (alpha, _, closing) = super::places::menu_motion(1.0);
+        if let Some(panel) = closing && alpha > 0.0 {
+            let dy = super::places::menu_slide_for_alpha(alpha, panel.fit.scale);
+            chosen.push(Chosen { place: Place::Middle, panel, job: None, dy, alpha });
+        }
+    }
+    // Brief Redline startup corner toast (auto-hidden when F10 is open).
+    if !menu {
+        let toast_out = Output::new(Place::Top, (width, height));
+        if let Some((panel, dy, alpha)) = super::places::startup_toast_panel(host, toast_out, room) {
+            chosen.push(Chosen { place: Place::Top, panel, job: None, dy, alpha });
+        }
     }
     chosen
 }
@@ -292,7 +315,7 @@ pub(crate) fn record(
     let pipeline = pass.pipeline(&host.device, format)?;
     let white = white(format);
     let mut batch = Batch::default();
-    for Chosen { place, panel, job } in choose(host, width, height) {
+    for Chosen { place, panel, job, dy, alpha } in choose(host, width, height) {
         let Some(first) = panel.upload.begin() else { continue };
         if batch.panels.is_empty() {
             pass.begin(list, host.rtv(0, Some(back), None), &pipeline);
@@ -301,8 +324,8 @@ pub(crate) fn record(
             panel.copy(list);
         }
         let f = panel.footprint.Footprint;
-        panel.buffer.as_ref().unwrap().view.draw(list, panel.fit, (f.Width, f.Height), format, white);
-        if place == Place::Middle {
+        panel.buffer.as_ref().unwrap().view.draw(list, panel.fit, (f.Width, f.Height), format, white, dy, alpha);
+        if place == Place::Middle && let Some(job) = job {
             batch.menu = Some(job);
         }
         batch.panels.push((panel, first));
@@ -316,7 +339,7 @@ pub(crate) fn record(
 /// (`crate::fsrfg::PresentUi`). Holding it keeps the textures alive.
 #[derive(Clone)]
 pub(crate) struct PreparedPanels {
-    panels: Vec<(Arc<Prepared>, Option<Arc<Job>>)>,
+    panels: Vec<(Arc<Prepared>, Option<Arc<Job>>, i32, f32)>,
     format: DXGI_FORMAT,
 }
 
@@ -324,7 +347,9 @@ impl PartialEq for PreparedPanels {
     fn eq(&self, other: &Self) -> bool {
         self.format == other.format
             && self.panels.len() == other.panels.len()
-            && self.panels.iter().zip(&other.panels).all(|((a, _), (b, _))| Arc::ptr_eq(a, b))
+            && self.panels.iter().zip(&other.panels).all(|((a, _, dy_a, aa), (b, _, dy_b, ab))| {
+                Arc::ptr_eq(a, b) && dy_a == dy_b && (aa - ab).abs() < 0.002
+            })
     }
 }
 
@@ -335,7 +360,7 @@ pub(crate) fn prepare_panels(host: &Host, format: DXGI_FORMAT, width: u32, heigh
         return None;
     }
     let panels: Vec<_> = choose(host, width, height).into_iter()
-        .map(|c| (c.panel, (c.place == Place::Middle).then_some(c.job)))
+        .map(|c| (c.panel, if c.place == Place::Middle { c.job } else { None }, c.dy, c.alpha))
         .collect();
     (!panels.is_empty()).then_some(PreparedPanels { panels, format })
 }
@@ -349,7 +374,7 @@ impl PreparedPanels {
         let Some(pipeline) = pass.pipeline(&host.device, self.format) else { return };
         let white = white(self.format);
         let mut begun = false;
-        for (panel, job) in &self.panels {
+        for (panel, job, dy, alpha) in &self.panels {
             let Some(first) = panel.upload.begin() else { continue };
             if !begun {
                 pass.begin(list, target, &pipeline);
@@ -361,7 +386,7 @@ impl PreparedPanels {
                 panel.upload.finish(true);
             }
             let f = panel.footprint.Footprint;
-            panel.buffer.as_ref().unwrap().view.draw(list, panel.fit, (f.Width, f.Height), self.format, white);
+            panel.buffer.as_ref().unwrap().view.draw(list, panel.fit, (f.Width, f.Height), self.format, white, *dy, *alpha);
             if let Some(job) = job {
                 job.clone().presented();
             }

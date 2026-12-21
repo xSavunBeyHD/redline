@@ -3,10 +3,11 @@
 //! redraws, so input polls between two frames coalesce.
 
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender};
+use std::time::Instant;
 
-use larp_overlay::settings::{Row, Target};
+use larp_overlay::settings::{Row, SettingsMotion, Target};
 use larp_overlay::{Notice, PerfView, Point, SettingsView, Theme};
 use super::copy::{self, Output, Pool, Prepared};
 use super::fit::{self, Room};
@@ -52,6 +53,193 @@ struct Drawn {
 
 static SLOTS: [Mutex<Option<Slot>>; 4] = [const { Mutex::new(None) }; 4];
 static SHOWN: AtomicU32 = AtomicU32::new(0);
+static STARTUP_ARMED: AtomicBool = AtomicBool::new(true);
+
+const MENU_ANIM_SECS: f32 = 0.165;
+const MENU_SLIDE_PX: f32 = 14.0;
+const TOAST_IN_SECS: f32 = 0.18;
+const TOAST_HOLD_SECS: f32 = 2.50;
+const TOAST_OUT_SECS: f32 = 0.35;
+const TOAST_TOTAL_SECS: f32 = TOAST_IN_SECS + TOAST_HOLD_SECS + TOAST_OUT_SECS;
+
+pub(super) fn ease_out_cubic(t: f32) -> f32 {
+    let u = 1.0 - t.clamp(0.0, 1.0);
+    1.0 - u * u * u
+}
+
+pub(super) fn step_lerp(current: f32, target: f32, rate: f32, dt: f32) -> f32 {
+    let dt = dt.clamp(0.0, 0.05);
+    let k = 1.0 - (-rate * dt).exp();
+    current + (target - current) * k
+}
+
+pub(super) fn menu_slide_for_alpha(eased_alpha: f32, scale: f32) -> i32 {
+    ((1.0 - eased_alpha.clamp(0.0, 1.0)) * MENU_SLIDE_PX * scale.max(0.5)).round() as i32
+}
+
+pub(super) fn menu_fade_slide(progress: f32, scale: f32) -> (f32, i32) {
+    let eased = ease_out_cubic(progress);
+    (eased, menu_slide_for_alpha(eased, scale))
+}
+
+pub(super) fn toast_fade_slide(elapsed: f32) -> Option<(f32, i32)> {
+    if !elapsed.is_finite() || elapsed < 0.0 || elapsed >= TOAST_TOTAL_SECS {
+        return None;
+    }
+    if elapsed < TOAST_IN_SECS {
+        let e = ease_out_cubic(elapsed / TOAST_IN_SECS);
+        Some((e, ((1.0 - e) * -8.0).round() as i32))
+    } else if elapsed < TOAST_IN_SECS + TOAST_HOLD_SECS {
+        Some((1.0, 0))
+    } else {
+        let out = (elapsed - TOAST_IN_SECS - TOAST_HOLD_SECS) / TOAST_OUT_SECS;
+        let e = ease_out_cubic(out);
+        Some((1.0 - e, (e * -6.0).round() as i32))
+    }
+}
+
+pub(super) fn startup_toast_text(rdna2: bool, tiled_alias: bool, f16_alu: bool) -> String {
+    let mut parts: Vec<&str> = vec!["REDLINE"];
+    if rdna2 {
+        parts.push("RDNA 2");
+    }
+    parts.push(if tiled_alias { "Tiled Alias ON" } else { "Placed Alias" });
+    if f16_alu {
+        parts.push("F16 ALU ON");
+    }
+    parts.push("F10 Ayarlar");
+    parts.join(" · ")
+}
+
+struct MenuAnim {
+    progress: f32,
+    opening: bool,
+    last: Option<Instant>,
+    closing_panel: Option<Arc<Prepared>>,
+}
+
+static MENU_ANIM: Mutex<MenuAnim> = Mutex::new(MenuAnim {
+    progress: 0.0,
+    opening: false,
+    last: None,
+    closing_panel: None,
+});
+
+struct TabAnim {
+    tab: usize,
+    cur_y: Option<f32>,
+    hover: Option<Target>,
+    hover_alpha: f32,
+    last: Option<Instant>,
+    settling: bool,
+}
+
+static TAB_ANIM: Mutex<TabAnim> = Mutex::new(TabAnim {
+    tab: 0,
+    cur_y: None,
+    hover: None,
+    hover_alpha: 1.0,
+    last: None,
+    settling: false,
+});
+
+struct StartupToast {
+    started: Instant,
+    text: String,
+    pool: Arc<Mutex<Pool>>,
+    cached: Option<((u32, u32, u32), Arc<Prepared>)>,
+}
+
+static STARTUP_TOAST: Mutex<Option<StartupToast>> = Mutex::new(None);
+
+fn arm_startup_toast() {
+    let rdna2 = larp_shader::emit::host_is_rdna2();
+    let tiled = crate::poolheap::alias_tiled_enabled();
+    let f16 = larp_shader::emit::f16_alu_enabled();
+    let text = startup_toast_text(rdna2, tiled, f16);
+    let mut guard = STARTUP_TOAST.lock().unwrap_or_else(|e| e.into_inner());
+    *guard = Some(StartupToast {
+        started: Instant::now(),
+        text,
+        pool: Arc::default(),
+        cached: None,
+    });
+}
+
+fn startup_toast_active() -> bool {
+    let mut guard = STARTUP_TOAST.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(toast) = guard.as_ref() else { return false };
+    if toast.started.elapsed().as_secs_f32() >= TOAST_TOTAL_SECS {
+        *guard = None;
+        return false;
+    }
+    true
+}
+
+pub(super) fn startup_toast_panel(
+    host: &Host, output: Output, room: Room,
+) -> Option<(Arc<Prepared>, i32, f32)> {
+    let mut guard = STARTUP_TOAST.lock().unwrap_or_else(|e| e.into_inner());
+    let toast = guard.as_mut()?;
+    let elapsed = toast.started.elapsed().as_secs_f32();
+    let Some((alpha, dy)) = toast_fade_slide(elapsed) else {
+        *guard = None;
+        return None;
+    };
+    let key = (output.size.0, output.size.1, u32::from(room.corner_left.is_some()));
+    if let Some((cached_key, panel)) = &toast.cached
+        && *cached_key == key
+    {
+        return Some((panel.clone(), dy, alpha));
+    }
+    let (width, height) = output.size;
+    if width < 320 || height < 200 {
+        return None;
+    }
+    let unit = height as f32 / 720.0;
+    let scale = (0.64 * unit).max(11.0 / 13.5);
+    let inset = (14.0 * unit).round() as u32;
+    let most = (width.saturating_sub(2 * inset) as f32 / scale).min(520.0);
+    let view = Notice::Toast { text: toast.text.clone() };
+    let size = view.size(most);
+    let w = (size.width * scale).round() as u32;
+    let x = if room.corner_left.is_some() {
+        inset
+    } else {
+        width.saturating_sub(inset + w)
+    };
+    let fit = fit::Fit { x, y: inset, scale, most };
+    static THEME: OnceLock<Theme> = OnceLock::new();
+    let theme = THEME.get_or_init(|| Theme::parse(&std::env::var("LARP_OVERLAY_THEME").unwrap_or_default()));
+    let theme = &theme.for_opacity(output.opacity);
+    let picture = view.draw_with_opacity(theme, fit.scale, fit.most, output.opacity);
+    let panel = copy::prepare(host, &toast.pool, output, &picture, fit)?;
+    toast.cached = Some((key, panel.clone()));
+    Some((panel, dy, alpha))
+}
+
+pub(super) fn menu_motion(scale: f32) -> (f32, i32, Option<Arc<Prepared>>) {
+    let mut anim = MENU_ANIM.lock().unwrap_or_else(|e| e.into_inner());
+    let now = Instant::now();
+    let dt = anim.last.replace(now).map_or(0.0, |prev| now.duration_since(prev).as_secs_f32()).clamp(0.0, 0.05);
+    let step = dt / MENU_ANIM_SECS;
+    if anim.opening {
+        anim.progress = (anim.progress + step).min(1.0);
+        anim.closing_panel = None;
+    } else {
+        anim.progress = (anim.progress - step).max(0.0);
+        if anim.progress <= 0.0 {
+            anim.closing_panel = None;
+        }
+    }
+    let (alpha, dy) = menu_fade_slide(anim.progress, scale);
+    (alpha, dy, anim.closing_panel.clone())
+}
+
+fn has_closing_menu() -> bool {
+    let anim = MENU_ANIM.lock().unwrap_or_else(|e| e.into_inner());
+    !anim.opening && anim.progress > 0.0 && anim.closing_panel.is_some()
+}
 
 impl Place {
     fn slot(self) -> MutexGuard<'static, Option<Slot>> {
@@ -80,6 +268,12 @@ impl Place {
                 scene, pool: Arc::default(), pending: None, drawn: None, presented: None,
             });
             SHOWN.fetch_or(1 << self as u32, Ordering::Release);
+            if self == Self::Middle {
+                let mut anim = MENU_ANIM.lock().unwrap_or_else(|e| e.into_inner());
+                anim.opening = true;
+                anim.closing_panel = None;
+                anim.last = Some(Instant::now());
+            }
         }
     }
 
@@ -89,6 +283,13 @@ impl Place {
             SHOWN.fetch_and(!(1 << self as u32), Ordering::Release);
             slot.take()
         };
+        if self == Self::Middle {
+            let last_panel = previous.as_ref().and_then(|s| s.drawn.as_ref()).and_then(|d| d.panel.clone());
+            let mut anim = MENU_ANIM.lock().unwrap_or_else(|e| e.into_inner());
+            anim.opening = false;
+            anim.last = Some(Instant::now());
+            anim.closing_panel = if anim.progress > 0.0 { last_panel } else { None };
+        }
         drop(previous);
     }
 
@@ -134,7 +335,9 @@ impl Slot {
         }
         self.pending = None;
         if let Some(drawn) = &self.drawn {
-            if current(&drawn.job) && Arc::ptr_eq(&self.scene, &drawn.job.scene) {
+            let tab_settling = matches!(&*self.scene, Scene::Settings(_))
+                && TAB_ANIM.lock().unwrap_or_else(|e| e.into_inner()).settling;
+            if current(&drawn.job) && Arc::ptr_eq(&self.scene, &drawn.job.scene) && !tab_settling {
                 return None;
             }
             if !compatible(&drawn.job) || matches!(&*self.scene, Scene::Notice(_)) {
@@ -184,7 +387,36 @@ impl Job {
         let theme = THEME.get_or_init(|| Theme::parse(&std::env::var("LARP_OVERLAY_THEME").unwrap_or_default()));
         let theme = &theme.for_opacity(self.output.opacity);
         let picture = match &*self.scene {
-            Scene::Settings(view) => view.draw_with_opacity(theme, fit.scale, self.output.opacity),
+            Scene::Settings(view) => {
+                let target_y = view.tab_rect(view.tab).map(|r| r.center().y);
+                let (tab_indicator_y, hover_alpha) = {
+                    let mut anim = TAB_ANIM.lock().unwrap_or_else(|e| e.into_inner());
+                    let now = Instant::now();
+                    let dt = anim.last.replace(now).map_or(0.016, |p| now.duration_since(p).as_secs_f32()).clamp(0.0, 0.05);
+                    let cur_y = match (anim.cur_y, target_y) {
+                        (Some(cur), Some(tgt)) => {
+                            let next = step_lerp(cur, tgt, 22.0, dt);
+                            if (tgt - next).abs() < 0.5 { tgt } else { next }
+                        }
+                        (_, Some(tgt)) => tgt,
+                        (cur, None) => cur.unwrap_or(0.0),
+                    };
+                    if anim.hover != view.hover {
+                        anim.hover = view.hover;
+                        anim.hover_alpha = if view.hover.is_some() { 0.15 } else { 1.0 };
+                    } else if view.hover.is_some() && anim.hover_alpha < 0.99 {
+                        anim.hover_alpha = step_lerp(anim.hover_alpha, 1.0, 24.0, dt).min(1.0);
+                    }
+                    anim.tab = view.tab;
+                    anim.cur_y = target_y.map(|_| cur_y);
+                    anim.settling = target_y.is_some_and(|tgt| (tgt - cur_y).abs() >= 0.5)
+                        || (view.hover.is_some() && anim.hover_alpha < 0.99);
+                    (target_y.map(|_| cur_y), anim.hover_alpha)
+                };
+                let badge = larp_shader::emit::host_is_rdna2().then_some("RDNA 2");
+                let motion = SettingsMotion { tab_indicator_y, hover_alpha, badge };
+                view.draw_with_motion(theme, fit.scale, self.output.opacity, motion)
+            }
             Scene::Perf(view) => view.draw_with_opacity(theme, fit.scale, self.output.opacity),
             Scene::Notice(view) => view.draw_with_opacity(theme, fit.scale, fit.most, self.output.opacity),
         };
@@ -325,7 +557,10 @@ pub(crate) fn menu_shown() -> bool {
 }
 
 pub(crate) fn shown() -> bool {
-    SHOWN.load(Ordering::Acquire) != 0
+    if STARTUP_ARMED.load(Ordering::Acquire) && STARTUP_ARMED.swap(false, Ordering::AcqRel) {
+        arm_startup_toast();
+    }
+    SHOWN.load(Ordering::Acquire) != 0 || has_closing_menu() || startup_toast_active()
 }
 
 #[cfg(test)]
@@ -352,7 +587,7 @@ mod tests {
             (fit.x as f32 + p.x * fit.scale) / output.size.0 as f32,
             (fit.y as f32 + p.y * fit.scale) / output.size.1 as f32,
         ];
-        let at = (0..640).map(|y| Point::new(100.0, y as f32 + 0.5))
+        let at = (0..640).map(|y| Point::new(260.0, y as f32 + 0.5))
             .find(|&p| view.target(p) == Some(Target::Row(0))).unwrap();
         show_settings(view.clone());
         assert!(settings_point(cursor(at)).is_none());
@@ -431,5 +666,34 @@ mod tests {
             assert!(slot.finish(job, Ok(None)));
             assert!(slot.request(output, room).is_none());
         }
+    }
+
+    #[test]
+    fn redline_animation_curves_and_startup_toast_flags() {
+        assert_eq!(ease_out_cubic(0.0), 0.0);
+        assert_eq!(ease_out_cubic(1.0), 1.0);
+        assert!(ease_out_cubic(0.5) > 0.8);
+        let y = step_lerp(0.0, 100.0, 22.0, 1.0); // dt clamped to 0.05 s
+        assert!(y > 50.0 && y < 100.0);
+        let (a0, dy0) = menu_fade_slide(0.0, 1.0);
+        let (a1, dy1) = menu_fade_slide(1.0, 1.0);
+        assert_eq!((a0, dy0), (0.0, MENU_SLIDE_PX as i32));
+        assert_eq!((a1, dy1), (1.0, 0));
+        assert!(toast_fade_slide(0.0).unwrap().0 < 0.01);
+        assert_eq!(toast_fade_slide(1.0).unwrap(), (1.0, 0));
+        assert!(toast_fade_slide(2.85).unwrap().0 < 1.0);
+        assert!(toast_fade_slide(TOAST_TOTAL_SECS + 0.1).is_none());
+        assert_eq!(
+            startup_toast_text(true, true, false),
+            "REDLINE · RDNA 2 · Tiled Alias ON · F10 Ayarlar"
+        );
+        assert_eq!(
+            startup_toast_text(true, true, true),
+            "REDLINE · RDNA 2 · Tiled Alias ON · F16 ALU ON · F10 Ayarlar"
+        );
+        assert_eq!(
+            startup_toast_text(false, false, false),
+            "REDLINE · Placed Alias · F10 Ayarlar"
+        );
     }
 }

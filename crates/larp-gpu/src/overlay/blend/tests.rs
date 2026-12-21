@@ -64,7 +64,7 @@ fn translucent_ink_over_blue_preserves_eight_bit_coverage() -> windows::core::Re
             let pipeline = pass.make(&device, format)?;
             pass.begin(&list, rtv, &pipeline);
             let white = if format == DXGI_FORMAT_R10G10B10A2_UNORM { 203.0 } else { 0.0 };
-            view.draw(&list, Fit { x: 1, y: 1, scale: 1.0, most: 1.0 }, (1, 1), format, white);
+            view.draw(&list, Fit { x: 1, y: 1, scale: 1.0, most: 1.0 }, (1, 1), format, white, 0, 1.0);
             list.ResourceBarrier(&[transition(&back, rt, D3D12_RESOURCE_STATE_COPY_SOURCE)]);
             let mut footprint = D3D12_PLACED_SUBRESOURCE_FOOTPRINT::default();
             let mut bytes = 0;
