@@ -819,7 +819,7 @@ pub const SETTINGS: &[Setting] = &[
         key: "frame_generator",
         page: Page::Picture,
         label: "Frame generator",
-        about: "What generates the pictures between the title's frames: NVIDIA DLSS frame generation (Streamline; RTX 40/50 or MFG-Unlocker), AMD FSR (2x on any card), or Intel XeSS (2x-4x and an experimental 6x, on NVIDIA/AMD with libxess_fg.dll 1.3.1.78; libxess_fg.dll + libxell.dll in xess\\ beside vodka.exe; takes effect on restart).",
+        about: "What generates the pictures between the title's frames: NVIDIA DLSS frame generation (Streamline; RTX 40/50 or MFG-Unlocker), AMD FSR (2x on any card), or Intel XeSS (2x-4x and an experimental 6x, on NVIDIA/AMD with libxess_fg.dll 1.3.1.78; libxess_fg.dll + libxell.dll in xess\\ beside redline.exe; takes effect on restart).",
         target: Target::FrameGenerator,
         choices: &[c("dlss", 1.0), c("fsr", 2.0), c("xess", 3.0)],
         when: When::Now,

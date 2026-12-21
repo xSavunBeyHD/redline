@@ -75,15 +75,15 @@ fn tune_allocator() {
 }
 
 /// The build's identity (`build.rs` `build_id`), kept in the executable as
-/// `VODKA-BUILD-ID:<id>;` for the release script to check and logged at start.
+/// `REDLINE-BUILD-ID:<id>;` for the build script to check and logged at start.
 #[used]
-static BUILD_ID: &str = concat!("VODKA-BUILD-ID:", env!("VODKA_BUILD_ID"), ";");
+static BUILD_ID: &str = concat!("REDLINE-BUILD-ID:", env!("REDLINE_BUILD_ID"), ";");
 
 #[derive(Parser)]
 #[command(
-    name = "vodka",
+    name = "redline",
     version,
-    about = "VODKA — Run an Xbox Series title natively on Windows"
+    about = "Redline — Run Xbox Series titles natively on Windows (RDNA 2 tuned)"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -224,7 +224,7 @@ fn main() -> Result<()> {
         larp_loader::log_crashes_to(PathBuf::from(crash_log));
     }
     // Logs the whole marker so link-time optimisation cannot drop its text.
-    tracing::info!(build = std::hint::black_box(BUILD_ID), "vodka build");
+    tracing::info!(build = std::hint::black_box(BUILD_ID), "Redline build");
     larp_tracy::thread_name("larp-main");
     larp_tracy::wait_for_profiler();
     let cli = Cli::parse();
