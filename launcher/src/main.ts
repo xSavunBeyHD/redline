@@ -111,6 +111,7 @@ import './shell.css'
 import './redesign.css'
 import './brand-dawn.css'
 import './rdna.css'
+import './redline.css'
 import { showRow, stepRow } from './pages/settings/selector'
 
 function wireEvents(): void {

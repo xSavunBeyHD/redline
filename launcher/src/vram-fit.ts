@@ -89,7 +89,9 @@ export function renderFitBar(fit: ConfigFit, open = false): string {
   // Keep all contributors visible even if the estimate exceeds physical memory.
   const parts = contributors(fit)
   const spread = Math.min(uncertainty, scale - fit.estimated_gb)
-  return `<section class="fit-meter ${fit.verdict}${open ? ' open' : ''}" aria-label="${tx('Approx. VRAM fit')}">
+  const ratio = fit.budget_gb > 0 ? fit.estimated_gb / fit.budget_gb : 0
+  const heat = fit.verdict === 'over' || ratio >= 0.95 ? 'hot' : ratio >= 0.72 ? 'warn' : 'ok'
+  return `<section class="fit-meter ${fit.verdict}${open ? ' open' : ''}" data-heat="${heat}" aria-label="${tx('Approx. VRAM fit')}">
     <button type="button" id="vram-toggle" data-action="toggle-vram" aria-expanded="${open}" aria-controls="vram-uses"
       title="${tx('Show what uses VRAM')}" aria-label="${tx('VRAM')} · ${range}">
       <strong>${tx('VRAM')}</strong>

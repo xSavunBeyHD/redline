@@ -25,10 +25,10 @@ function readable(label, foreground, background) {
   assert.ok(contrast >= 4.5, label + ' contrast ' + contrast.toFixed(2))
 }
 
-test('both pickers offer six named presets that need no saved overrides', () => {
+test('both pickers offer seven named presets that need no saved overrides', () => {
   assert.deepEqual(PALETTE_PRESETS.map(({ id, name }) => [id, name]), [
-    ['ember', 'VODKA'], ['obsidian', 'Obsidian'], ['paper', 'Paper'],
-    ['vice', 'Vice'], ['ocean', 'Ocean'], ['leonida', 'Leonida'],
+    ['redline', 'Redline'], ['ember', 'Ember (Legacy)'], ['obsidian', 'Obsidian'],
+    ['paper', 'Paper'], ['vice', 'Vice'], ['ocean', 'Ocean'], ['leonida', 'Leonida'],
   ])
   for (const { id, tokens, scheme } of PALETTE_PRESETS) {
     const theme = buildThemeForPreset(id)

@@ -1,8 +1,9 @@
 import { backendText } from '../backend-text'
 import { defaultUpscalerMode, icons, outputSize } from '../controls'
 import { updateFrameMetrics } from '../frameMetrics'
-import { activeConsoleProfile } from '../graphics-presets'
+import { activeConsoleProfile, graphicsPresets, matchesPreset } from '../graphics-presets'
 import { getLanguage, listSeparator, t } from '../i18n'
+import { currentFit, renderFitBar } from '../vram-fit'
 import {
   compactGpuName,
   displayChoice,
@@ -132,7 +133,7 @@ function isPlaying(): boolean {
 
 function playHeading(): [string, string] {
   if (isPlaying()) return [t('Playing'), t('Changes here apply the next time you start the game. Press F10 in game to change settings now.')]
-  if (showFirstRun()) return [t('Set up VODKA'), firstRunSubtitle()]
+  if (showFirstRun()) return [t('Set up Redline'), firstRunSubtitle()]
   if (state.process?.active && state.process.kind === 'shaders') {
     return [t('Preparing shaders'), playWhenDone()
       ? t('The game starts when preparation finishes.')
@@ -204,6 +205,7 @@ export function graphicsSummary(): string {
 
 function updateQuickGraphics(): void {
   if (state.tab === 'Settings') views.drawSettingsTabContent()
+  else if (state.tab === 'Play' && !showFirstRun()) views.renderPane()
   views.updateChrome()
 }
 
@@ -211,7 +213,7 @@ export function launchNotices(): string {
   return `
       <div id="driver-block"></div>
       <section id="crash-card" tabindex="-1" aria-labelledby="crash-title" hidden></section>
-      <div class="update-banner" id="update-banner" role="region" aria-label="${tx('VODKA update')}" hidden></div>
+      <div class="update-banner" id="update-banner" role="region" aria-label="${tx('Redline update')}" hidden></div>
       <div class="callout" id="shader-result" hidden>
         <p class="callout-text" id="shader-result-text" role="status"></p>
         <button type="button" class="btn sm ghost" data-action="dismiss-shader-result">${tx('Dismiss')}</button>
@@ -234,8 +236,139 @@ export function launchNotices(): string {
       `
 }
 
+function engineBadges(): { label: string; value: string; tone: 'ok' | 'muted' | 'hot' }[] {
+  const hw = state.hardware
+  const rdna2 = hw?.arch === 'rdna2'
+  const tight = rdna2 && (hw?.vramBytes ?? 0) > 0 && (hw?.vramBytes ?? 0) < 10 * 1024 ** 3
+  const env = state.config.launch.customEnv ?? {}
+  const tiledVal = env.LARP_ALIAS_TILED_AMD?.trim().toLowerCase()
+  const tiledOn = tiledVal ? ['1', 'on', 'true', 'yes'].includes(tiledVal) : rdna2
+  const overlapVal = env.LARP_ALIAS_OVERLAP_LIMIT?.trim().toLowerCase()
+  const overlapOff = overlapVal ? ['0', 'off', 'false', 'no'].includes(overlapVal) : tight
+  const f16Val = env.LARP_F16_ALU?.trim().toLowerCase()
+  const f16On = f16Val ? ['1', 'on', 'true', 'yes'].includes(f16Val) : false
+  return [
+    { label: 'Tiled Alias', value: tiledOn ? 'ON' : 'OFF', tone: tiledOn ? 'ok' : 'muted' },
+    { label: 'Overlap Limit', value: overlapOff ? 'OFF' : 'ON', tone: overlapOff ? 'ok' : 'muted' },
+    { label: 'RT Build Cap', value: rdna2 ? '4' : 'Auto', tone: rdna2 ? 'ok' : 'muted' },
+    { label: 'Desc Yield', value: env.LARP_DESC_READ_YIELD === '0' ? 'OFF' : 'ON', tone: env.LARP_DESC_READ_YIELD === '0' ? 'muted' : 'ok' },
+    { label: 'Smart Trim', value: tight ? 'AUTO' : 'DEFAULT', tone: tight ? 'ok' : 'muted' },
+    { label: 'F16 ALU', value: f16On ? 'EXP ON' : 'OFF', tone: f16On ? 'hot' : 'muted' },
+  ]
+}
+
+function renderPlayDashboard(): string {
+  const hw = state.hardware
+  const gpu = compactGpuName(hw?.gpu)
+  const vram = hw?.vramBytes ? formatBytes(hw.vramBytes) : '—'
+  const ram = hw?.ramBytes ? formatBytes(hw.ramBytes) : '—'
+  const driver = hw?.amdDriver || hw?.driverVersion || '—'
+  const cpu = hw?.cpu?.name ? `${hw.cpu.name} (${t('Compute {0}', hw.cpu.compute.toFixed(1))})` : hw ? `${hw.logicalCores} threads` : 'Detecting…'
+  const archTag = hw?.arch && hw.arch !== 'unknown' ? hw.arch.toUpperCase() : 'GPU'
+  const fit = currentFit()
+  const presets = graphicsPresets()
+  const current = presets.find(matchesPreset)
+  const ready = firstRunReady()
+  const shaderReady = shadersReady()
+  const { recommended, pending, verified } = selectedRuntimes()
+  const rtLabel = state.runtimesChecked && recommended.length ? `${verified}/${recommended.length}` : '—'
+  const badges = engineBadges()
+  const summary = graphicsSummary()
+
+  return `<div class="rl-home">
+    <section class="rl-hero">
+      <div class="rl-hero-main">
+        <div class="rl-hero-kicker">
+          <span class="rl-pill rl-pill-${ready ? 'ok' : 'warn'}"><span class="rl-dot"></span>${esc(ready ? t('Ready to play') : firstRunPlayHint())}</span>
+          <span class="rl-pill rl-pill-arch">${esc(archTag)}</span>
+          <span class="rl-pill rl-pill-muted">v0.1.0</span>
+        </div>
+        <h1 class="rl-hero-title">${esc(gpu)}</h1>
+        <p class="rl-hero-sub">${esc(summary)}</p>
+        <div class="rl-spec-grid">
+          <div class="rl-spec"><span>VRAM</span><strong>${esc(vram)}</strong></div>
+          <div class="rl-spec"><span>RAM</span><strong>${esc(ram)}</strong></div>
+          <div class="rl-spec"><span>Driver</span><strong>${esc(driver)}</strong></div>
+          <div class="rl-spec"><span>CPU</span><strong>${esc(cpu)}</strong></div>
+        </div>
+      </div>
+      <div class="rl-hero-side">
+        ${fit.budget_gb ? renderFitBar(fit, false) : `<div class="rl-vram-empty"><span>VRAM estimate</span><strong>${esc(vram)}</strong><small>${esc(t('Waiting for hardware probe…'))}</small></div>`}
+        <div class="rl-status-chips">
+          <button type="button" class="rl-mini-stat ${shaderReady ? 'ok' : ''}" data-process="shaders">
+            <span>${tx('Shaders')}</span>
+            <strong>${esc(shaderReady ? t('Ready') : t('Prepare'))}</strong>
+          </button>
+          <button type="button" class="rl-mini-stat ${pending.length ? 'warn' : 'ok'}" data-tab="Runtimes">
+            <span>${tx('Runtimes')}</span>
+            <strong>${esc(rtLabel)}</strong>
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <section class="rl-section">
+      <div class="rl-section-head">
+        <h2>${tx('Quick Presets')}</h2>
+        <button type="button" class="btn sm ghost" data-jump-settings="graphics">${tx('Open Graphics')} ${icons.arrowRight}</button>
+      </div>
+      <div class="rl-preset-grid" role="radiogroup" aria-label="${tx('Quality preset')}">
+        ${presets.map((item, idx) => {
+          const active = item === current
+          const dotColor = active ? 'var(--rl-stripe)' : idx === 0 ? '#34d399' : idx === 1 ? '#60a5fa' : idx === 2 ? '#fbbf24' : '#e11d48'
+          return `<button type="button" class="look rl-preset-card" role="radio" id="play-preset-${item.id}"
+            data-action="graphics-preset" data-profile="${item.id}" aria-checked="${active}"${state.hardwarePending || !state.settingsLoaded ? ' disabled' : ''}>
+            <span class="rl-preset-head">
+              <span class="rl-preset-dot" style="background:${dotColor}" aria-hidden="true"></span>
+              <span class="rl-preset-name">${tx(item.label)}</span>
+            </span>
+            <span class="rl-preset-meta">${esc(formatChoiceLabel(item.mode))} · ${esc(item.draw)} · ${esc(item.settings.texture_detail === 'full' ? t('Full tex') : t('−1 tex'))}</span>
+          </button>`
+        }).join('')}
+      </div>
+    </section>
+
+    <section class="rl-section">
+      <div class="rl-section-head">
+        <h2>${tx('Active Redline Engine Tuning')}</h2>
+        <button type="button" class="btn sm ghost" data-jump-settings="advanced">${tx('Advanced')} ${icons.arrowRight}</button>
+      </div>
+      <div class="rl-engine-badges">
+        ${badges.map(b => `<div class="rl-engine-badge tone-${b.tone}"><span>${esc(b.label)}</span><strong>${esc(b.value)}</strong></div>`).join('')}
+      </div>
+    </section>
+
+    <section class="rl-section rl-shortcuts">
+      <button type="button" class="rl-jump-card" data-jump-settings="display">
+        <span class="rl-jump-icon">${icons.settings}</span>
+        <div><strong>${tx('Display & Input')}</strong><small>${tx('Resolution, FPS cap, HDR, controls & folders')}</small></div>
+      </button>
+      <button type="button" class="rl-jump-card" data-tab="Mods">
+        <span class="rl-jump-icon">${icons.mods}</span>
+        <div><strong>${tx('Mods')}</strong><small>${tx('Native toggles, Script Hooks & folder access')}</small></div>
+      </button>
+      <button type="button" class="rl-jump-card" data-tab="Saves">
+        <span class="rl-jump-icon">${icons.folder}</span>
+        <div><strong>${tx('Saves')}</strong><small>${tx('Backups, restore & import from other installs')}</small></div>
+      </button>
+      <button type="button" class="rl-jump-card" data-tab="Logs">
+        <span class="rl-jump-icon">${icons.console}</span>
+        <div><strong>${tx('System & Logs')}</strong><small>${tx('Health checks, runtimes & live console')}</small></div>
+      </button>
+    </section>
+  </div>`
+}
+
+function renderPlay(): string {
+  return showFirstRun() ? renderFirstRunSetup() : renderPlayDashboard()
+}
+
+function updatePlay(): void {
+  if (showFirstRun()) updateFirstRunActions()
+}
+
 const playPage: Page = {
-  render: renderFirstRunSetup, restoreFocus: true, update: updateFirstRunActions,
+  render: renderPlay, restoreFocus: true, update: updatePlay,
 }
 
 export {

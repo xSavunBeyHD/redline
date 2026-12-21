@@ -152,7 +152,7 @@ function getTopbarSubtitle(): string {
     case 'Mods':
       return t('Changes apply the next time you play.')
     case 'Saves':
-      return t('VODKA backs up your saves before every import or update.')
+      return t('Redline backs up your saves before every import or update.')
     case 'Logs':
       return ''
   }
@@ -207,6 +207,17 @@ function updateChrome(): void {
   for (const btn of document.querySelectorAll<HTMLButtonElement>('.nav [role="tab"][data-tab]')) {
     const selected = btn.dataset.tab === primaryTab()
     btn.setAttribute('aria-selected', String(selected))
+    btn.tabIndex = selected ? 0 : -1
+  }
+  const activeRail = state.tab === 'Play' ? 'Play'
+    : state.tab === 'Settings' ? (state.settingsTab === 'graphics' ? 'Graphics' : 'DisplayInput')
+    : state.tab === 'Mods' ? 'Mods'
+    : state.tab === 'Saves' ? 'Saves'
+    : 'SystemLogs'
+  for (const btn of document.querySelectorAll<HTMLButtonElement>('.rl-nav [data-rail]')) {
+    const selected = btn.dataset.rail === activeRail
+    btn.setAttribute('aria-selected', String(selected))
+    btn.classList.toggle('is-active', selected)
     btn.tabIndex = selected ? 0 : -1
   }
 
@@ -444,6 +455,16 @@ export function positionMarks(): void {
       selected.scrollIntoView({ block: 'nearest', inline: 'nearest' })
     }
   }
+  const railBar = document.querySelector<HTMLElement>('.rl-rail-bar')
+  const railActive = railBar?.parentElement?.querySelector<HTMLElement>('.rl-nav-item[aria-selected="true"]')
+  if (railBar && railActive) {
+    railBar.style.setProperty('--ry', railActive.offsetTop + 9 + 'px')
+    railBar.style.setProperty('--rh', Math.max(18, railActive.offsetHeight - 18) + 'px')
+    if (!railBar.classList.contains('placed')) {
+      railBar.getBoundingClientRect()
+      railBar.classList.add('placed')
+    }
+  }
 }
 
 // Most players use the mouse. Name the shortcuts only once a key is used.
@@ -498,7 +519,6 @@ function renderPane(): void {
   const canvas = el('canvas')
   const pane = el('pane')
   if (!canvas || !pane) return
-  if (state.tab === 'Play' && !state.firstRunPending) state.tab = 'Settings'
   canvas.dataset.screen = state.tab
   canvas.dataset.sub = state.subTab
   const sub = el('section-tabs')!
@@ -524,6 +544,12 @@ function renderPane(): void {
   if (page.restoreFocus) replaceContent(pane, html)
   else pane.innerHTML = html
   page.mounted?.()
+
+  if (pane.classList) {
+    pane.classList.remove('rl-pane-enter')
+    void pane.offsetWidth
+    pane.classList.add('rl-pane-enter')
+  }
 
   updateChrome()
 }
@@ -615,7 +641,7 @@ function normalizeTab(value: string): Tab {
 }
 
 function selectTab(destination: string, focus = false): void {
-  const next = destination === 'Play' && !state.firstRunPending ? 'Settings' : normalizeTab(destination)
+  const next = normalizeTab(destination)
   const sub = destination === 'Runtimes' ? 'Runtimes' : destination === 'Setup' ? 'Health'
     : next === state.tab ? state.subTab : next === 'Logs' ? 'Logs' : subTabs[next]?.[0] ?? ''
   if (state.tab !== next || sub !== state.subTab) {
@@ -978,46 +1004,81 @@ function mountShell(): void {
   listenForClose()
   window.addEventListener('resize', fitShell)
   void document.fonts.ready.then(fitShell)
-  const brandMark = `<svg class="brand-mark" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" width="28" height="28" aria-hidden="true" data-tauri-drag-region><rect x="6" y="6" width="108" height="108" rx="24" fill="#131720" stroke="#ff3b30" stroke-width="6"/><polygon points="28,92 56,28 74,28 46,92" fill="#ff3b30"/><polygon points="60,92 78,48 90,48 72,92" fill="#e11d48"/><polygon points="82,28 98,28 92,42 76,42" fill="#f4f6fa"/></svg>`
+  const railItems = [
+    { rail: 'Play', id: 'tab-Play', label: 'Play', icon: icons.play, attr: 'data-tab="Play"' },
+    { rail: 'Graphics', id: 'tab-Graphics', label: 'Graphics', icon: icons.spark, attr: 'data-jump-settings="graphics"' },
+    { rail: 'DisplayInput', id: 'tab-DisplayInput', label: 'Display & Input', icon: icons.settings, attr: 'data-jump-settings="display"' },
+    { rail: 'Mods', id: 'tab-Mods', label: 'Mods', icon: icons.mods, attr: 'data-tab="Mods"' },
+    { rail: 'Saves', id: 'tab-Saves', label: 'Saves', icon: icons.folder, attr: 'data-tab="Saves"' },
+    { rail: 'SystemLogs', id: 'tab-System', label: 'System & Logs', icon: icons.console, attr: 'data-tab="System"', badge: true },
+  ]
   app.innerHTML = `
-    <div class="app-frame" id="app-frame">
-      <div class="titlebar" data-tauri-drag-region>
-        <div class="win-controls" role="group" aria-label="${tx('Window controls')}">
-          <button type="button" class="win-btn" data-action="win-min" title="${tx('Minimize')}" aria-label="${tx('Minimize window')}">${icons.winMin}</button>
-          <button type="button" class="win-btn" id="win-max-btn" data-action="win-max" title="${tx('Maximize')}" aria-label="${tx('Maximize window')}">${icons.winMax}</button>
-          <button type="button" class="win-btn close" data-action="win-close" title="${tx('Close')}" aria-label="${tx('Close window')}">${icons.winClose}</button>
+    <div class="app-frame rl-frame" id="app-frame">
+      <div class="rl-shell">
+        <aside class="rl-rail" data-tauri-drag-region>
+          <div class="rl-brand" data-tauri-drag-region title="Redline — GPL-3.0 fork of VGLALALA/vodka-rdna and skuza-oss/vodka">
+            <img src="/brand/redline-icon.png" class="rl-brand-icon" width="32" height="32" alt="" data-tauri-drag-region />
+            <div class="rl-brand-text" data-tauri-drag-region>
+              <b data-tauri-drag-region>REDLINE</b>
+              <span class="rl-brand-line" aria-hidden="true"></span>
+            </div>
+          </div>
+
+          <nav class="rl-nav nav" role="tablist" aria-orientation="vertical" aria-label="${tx('Primary views')}">
+            <span class="rl-rail-bar" aria-hidden="true"></span>
+            ${railItems.map(item => `
+              <button type="button" class="rl-nav-item" id="${item.id}" role="tab" data-rail="${item.rail}" ${item.attr} aria-controls="pane" aria-selected="false">
+                <span class="rl-nav-icon" aria-hidden="true">${item.icon}</span>
+                <span class="rl-nav-label">${tx(item.label)}</span>
+                ${item.badge ? '<span class="badge rl-nav-badge" id="nav-badge-system" aria-hidden="true" hidden></span>' : ''}
+              </button>`).join('')}
+          </nav>
+
+          <div class="rl-rail-foot">
+            <button type="button" class="rl-releases-btn" data-action="open-link" data-link="releases" aria-label="${tx('Redline releases on GitHub')}" title="https://github.com/xSavunBeyHD/redline/releases">
+              <span class="rl-releases-icon" aria-hidden="true">${icons.download}</span>
+              <span class="rl-releases-copy">
+                <strong>${tx('RELEASES')}</strong>
+                <small>xSavunBeyHD/redline</small>
+              </span>
+            </button>
+            <button type="button" class="rl-palette-btn" id="palette-trigger" data-action="open-palette" aria-expanded="false" aria-controls="palette-drawer">
+              <span id="palette-trigger-swatches" class="rl-swatches" aria-hidden="true"></span>
+              <span id="palette-trigger-name">${tx('Redline')}</span>
+              ${icons.palette}
+            </button>
+          </div>
+        </aside>
+
+        <div class="rl-main">
+          <header class="rl-topbar" data-tauri-drag-region>
+            <div class="rl-topbar-lead" data-tauri-drag-region>
+              <strong id="topbar-title" data-tauri-drag-region></strong>
+              <span class="rl-topbar-dot" id="nav-dot-console" hidden></span>
+            </div>
+            <div class="grow" data-tauri-drag-region></div>
+            <div class="win-controls" role="group" aria-label="${tx('Window controls')}">
+              <button type="button" class="win-btn" data-action="win-min" title="${tx('Minimize')}" aria-label="${tx('Minimize window')}">${icons.winMin}</button>
+              <button type="button" class="win-btn" id="win-max-btn" data-action="win-max" title="${tx('Maximize')}" aria-label="${tx('Maximize window')}">${icons.winMax}</button>
+              <button type="button" class="win-btn close" data-action="win-close" title="${tx('Close')}" aria-label="${tx('Close window')}">${icons.winClose}</button>
+            </div>
+          </header>
+
+          <div id="section-tabs" class="tabs rl-subtabs" hidden></div>
+
+          <main class="canvas rl-canvas" id="canvas">
+            <div class="canvas-inner">
+              <div class="notice error" id="core-mismatch" role="alert" hidden></div>
+              <div class="notice" id="notice" role="status" hidden></div>
+              <div class="launch-notices">${launchNotices()}</div>
+              ${renderLogActions()}
+              <div id="pane" role="tabpanel"></div>
+            </div>
+          </main>
+
+          ${actionbar()}
         </div>
       </div>
-
-      <header class="top" data-tauri-drag-region>
-        <div class="brand" data-tauri-drag-region title="Redline — based on VGLALALA/vodka-rdna and skuza-oss/vodka (GPL-3.0)">${brandMark}<b data-tauri-drag-region>REDLINE</b></div>
-        <nav class="nav" role="tablist" aria-label="${tx('Primary views')}">
-          <span class="slab"></span>
-          ${primary.map(id => `<button class="nv" id="tab-${id}" role="tab" data-tab="${id}" aria-controls="pane"
-            aria-selected="${id === primaryTab()}">${tx(id)}
-            ${id === 'System' ? '<span class="badge" id="nav-badge-system" aria-hidden="true" hidden></span>' : ''}
-          </button>`).join('')}
-        </nav>
-        <div class="grow" data-tauri-drag-region></div>
-        <div class="rail-links">
-          <button type="button" class="rail-link releases" data-action="open-link" data-link="releases" aria-label="${tx('Redline upstream releases')}" title="${tx('Upstream releases on GitHub (VGLALALA/vodka-rdna)')}">
-            <span class="rail-link-icon">${icons.download}</span>
-            <span class="rail-link-text"><strong>${tx('Releases')}</strong><small>VGLALALA/vodka-rdna</small></span>
-          </button>
-        </div>
-      </header>
-      <div id="section-tabs" class="tabs" hidden></div>
-      <main class="canvas" id="canvas">
-        <div class="canvas-inner">
-          <div class="notice error" id="core-mismatch" role="alert" hidden></div>
-          <div class="notice" id="notice" role="status" hidden></div>
-          <div class="launch-notices">${launchNotices()}</div>
-          ${renderLogActions()}
-          <div id="pane" role="tabpanel"></div>
-        </div>
-      </main>
-
-      ${actionbar()}
       <div class="update-banner" id="update-progress" role="status" hidden></div>
     </div>
 
@@ -1052,7 +1113,7 @@ function mountShell(): void {
     if (entries.some(entry => entry.target !== menu)) fitShell()
     else positionUpdateMenu()
   })
-  shellObserver.observe(app.querySelector('.top')!)
+  shellObserver.observe(app.querySelector('.rl-rail')!)
   shellObserver.observe(menu)
   fitShell()
   for (const menu of app.querySelectorAll<HTMLElement>('.action-menu')) {
