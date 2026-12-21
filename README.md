@@ -1,4 +1,42 @@
-# vodka-rdna
+# Redline
+
+**Redline** is an independent, AMD **RDNA 2 (RX 6600, 8 GB VRAM)** focused Windows port built on top of [VGLALALA/vodka-rdna](https://github.com/VGLALALA/vodka-rdna) and [skuza-oss/vodka](https://github.com/skuza-oss/vodka).
+
+> **License & Upstream Attribution (GPL-3.0):** Redline is licensed under the GNU General Public License v3.0 ([LICENSE](LICENSE)) and keeps upstream crate names and `LARP_*` environment variables compatible for clean merges with `VGLALALA/vodka-rdna` and `skuza-oss/vodka`. No game files, assets, saves, caches, or proprietary SDK binaries are included in this repository.
+
+## RX 6600 (RDNA 2, 8 GB VRAM) Verified Benchmarks
+
+Tested at `1920x1080` (`series-s`, `FSR 3.1.6 Quality`, `texture_detail=full`, `StreamBudget=2000`):
+
+| Metric | Initial Baseline (`165705`) | Latest Redline (`181420`) | Delta |
+| :--- | :---: | :---: | :---: |
+| **Peak VRAM (`card_mb`)** | `8,107 / 7,041 MB` | **`6,830 / 6,994 MB`** | **`-1,277 MB` (under OS budget!)** |
+| **Average In-Game VRAM** | `7,500 MB` | **`6,461 MB`** | **`-1,039 MB`** |
+| **AliasPool** *(~1,855 MB unshared)* | `1,433 MB` | **`488 MB`** | **`-945 MB`** |
+| **Streaming Pressure** | `level=4` (near mips dropped) | **`level=1–2`** (near band intact) | Full near-texture detail |
+| **Frame Generation** | FSR `2x` (`66 MB`) | **XeSS `3x`** (`17 MB`, **`75–84 FPS`** shown) | `-49 MB` FG VRAM |
+| **Errors / Crashes** | `0 / 0` | **`0 / 0`** (`pipeline_refused=344`) | Stable |
+
+Key Redline defaults and tuning switches (`LARP_*`):
+- `LARP_ALIAS_OVERLAP_LIMIT` (default `0` on RDNA 2 tight budgets; `-773 MB` AliasPool)
+- `LARP_ALIAS_TILED_AMD` (default `1` on RDNA 2 Windows Tier 2+; `-172 MB` extra AliasPool, `488 MB` total)
+- `LARP_RT_STAGE_POST_BUILD` (default `1` on RDNA 2) + 4 concurrent RT build cap
+- `LARP_DESC_READ_YIELD` (default `1`, bounded spin → yield → park)
+- `LARP_SMART_TRIM` / `LARP_VIEW_RESIDENCY` (default on for RDNA 2 tight budgets)
+- `LARP_F16_ALU=1` (opt-in, default `0`: SM 6.2 native `half` narrowing + ALU, strict `amd_strict_fp` preserved)
+- `LARP_1080P_UI_PLANE=0` (opt-in single-plane 1080p mode, ~64 MiB saved)
+- `LARP_CARD_HEADROOM_MB` (optional custom VRAM target headroom in MiB)
+
+Build and deploy `redline.exe` into an isolated runtime folder (`G:\victory_ports\redline`):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\build-custom.ps1
+powershell -ExecutionPolicy Bypass -File G:\victory_ports\redline\play-redline.ps1 -Diagnose
+```
+
+---
+
+## Upstream README (`vodka-rdna`)
 
 [![Discord](https://img.shields.io/badge/Discord-join-5865F2?logo=discord&logoColor=white)](https://discord.gg/UbvZsSkxz)
 [![QQ group](https://img.shields.io/badge/QQ%20group-1137057759-12B7F5?logo=tencentqq&logoColor=white)](#community)

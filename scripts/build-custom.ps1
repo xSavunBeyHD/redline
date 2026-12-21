@@ -95,6 +95,7 @@ if (-not $SkipBuild) {
         CARGO_TARGET_DIR = $TargetDir
         CARGO_PROFILE_RELEASE_LTO = 'fat'
         CARGO_PROFILE_RELEASE_CODEGEN_UNITS = '1'
+        REDLINE_BUILD_ID = $buildId
         VODKA_BUILD_ID = $buildId
     } { cargo build --release --locked -p larp --target $targetTriple }
 }
@@ -107,6 +108,13 @@ New-Item -ItemType Directory -Force -Path $OutDir, (Join-Path $OutDir 'scripts')
 
 $destExe = Join-Path $OutDir $ExeName
 Copy-Item -LiteralPath $builtExe -Destination $destExe -Force
+
+if ($buildId -ne 'dev') {
+    $exeText = [System.Text.Encoding]::ASCII.GetString([System.IO.File]::ReadAllBytes($destExe))
+    if ($exeText -notmatch [regex]::Escape("REDLINE-BUILD-ID:$buildId;")) {
+        throw "Deployed executable '$destExe' does not contain expected stamp 'REDLINE-BUILD-ID:$buildId;'."
+    }
+}
 
 # GPL-3.0 license, third-party notices, and runtime download helper.
 Copy-Item -LiteralPath (Join-Path $repo 'LICENSE') -Destination (Join-Path $OutDir 'LICENSE') -Force
