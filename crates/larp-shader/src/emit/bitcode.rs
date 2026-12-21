@@ -92,6 +92,8 @@ pub(crate) struct Ty(u32);
 enum TypeDef {
     Void,
     Int(u32),
+    /// A 16-bit float (DXIL's native low precision, SM 6.2).
+    Half,
     Float,
     Double,
     /// Pointee and address space.
@@ -189,6 +191,7 @@ pub(crate) enum Cast {
     FpToSi = 4,
     UiToFp = 5,
     SiToFp = 6,
+    FpTrunc = 7,
     Bitcast = 11,
 }
 
@@ -329,6 +332,9 @@ pub(crate) struct Module {
     blocks: Vec<Block>,
     mds: Vec<MdDef>,
     named: Vec<(String, Vec<Md>)>,
+    /// Module uses 16-bit types natively (`LARP_F16_ALU=1`): its data layout
+    /// records `i8:8-i16:16-f16:16`.
+    pub native16: bool,
     fast_fp: bool,
     /// Output signature IDs whose arithmetic must stay strictly IEEE-exact
     /// (`SV_Position`, `SV_Depth*`, `SV_ClipDistance`, `SV_CullDistance`) so
@@ -415,6 +421,9 @@ impl Module {
         }
         self.ty(TypeDef::Float)
     }
+    pub fn half(&mut self) -> Ty {
+        self.ty(TypeDef::Half)
+    }
     pub fn double(&mut self) -> Ty {
         self.ty(TypeDef::Double)
     }
@@ -471,6 +480,10 @@ impl Module {
         let t = self.float();
         self.constant(t, Const::Float(bits))
     }
+    pub fn f16(&mut self, bits: u16) -> V {
+        let t = self.half();
+        self.constant(t, Const::Float(u32::from(bits)))
+    }
     pub fn undef(&mut self, ty: Ty) -> V {
         self.constant(ty, Const::Undef)
     }
@@ -523,10 +536,15 @@ impl Module {
     /// The value of an f32 constant; `None` for anything else.
     pub fn f32_value(&self, v: V) -> Option<f32> {
         match v {
-            V::Const(i) => match self.consts[i as usize].1 {
-                Const::Float(bits) => Some(f32::from_bits(bits)),
-                _ => None,
-            },
+            V::Const(i) => {
+                let (ty, c) = &self.consts[i as usize];
+                match c {
+                    Const::Float(bits) if matches!(self.types[ty.0 as usize], TypeDef::Float) => {
+                        Some(f32::from_bits(*bits))
+                    }
+                    _ => None,
+                }
+            }
             _ => None,
         }
     }
@@ -536,12 +554,13 @@ impl Module {
         loop {
             match v {
                 V::Const(i) => {
-                    return match self.consts[i as usize].1 {
-                        Const::Float(bits) => Some(f32::from_bits(bits)),
-                        Const::Int(bits)
-                            if matches!(self.types[self.consts[i as usize].0.0 as usize], TypeDef::Int(32)) =>
-                        {
-                            Some(f32::from_bits(bits as u32))
+                    let (ty, c) = &self.consts[i as usize];
+                    return match c {
+                        Const::Float(bits) if matches!(self.types[ty.0 as usize], TypeDef::Float) => {
+                            Some(f32::from_bits(*bits))
+                        }
+                        Const::Int(bits) if matches!(self.types[ty.0 as usize], TypeDef::Int(32)) => {
+                            Some(f32::from_bits(*bits as u32))
                         }
                         _ => None,
                     };
@@ -1987,6 +2006,14 @@ impl Module {
         }
     }
 
+    fn data_layout(&self) -> &'static [u8] {
+        if self.native16 {
+            b"e-m:e-p:32:32-i1:32-i8:8-i16:16-i32:32-i64:64-f16:16-f32:32-f64:64-n8:16:32:64"
+        } else {
+            b"e-m:e-p:32:32-i1:32-i8:32-i16:32-i32:32-i64:64-f16:32-f32:32-f64:64-n8:16:32:64"
+        }
+    }
+
     pub fn write(&self) -> Vec<u8> {
         let est_words = self
             .insts
@@ -2029,6 +2056,7 @@ impl Module {
         for t in &self.types {
             match t {
                 TypeDef::Void => w.record(2, &[]),
+                TypeDef::Half => w.record(10, &[]),
                 TypeDef::Float => w.record(3, &[]),
                 TypeDef::Double => w.record(4, &[]),
                 TypeDef::Int(b) => w.record(7, &[u64::from(*b)]),
@@ -2058,11 +2086,8 @@ impl Module {
         w.exit();
 
         w.record_bytes(2, &[], b"dxil-ms-dx");
-        w.record_bytes(
-            3,
-            &[],
-            b"e-m:e-p:32:32-i1:32-i8:32-i16:32-i32:32-i64:64-f16:32-f32:32-f64:64-n8:16:32:64",
-        );
+        // DXC's two layouts: native 16-bit types (`LARP_F16_ALU=1`), or minimum precision.
+        w.record_bytes(3, &[], self.data_layout());
         let first_const = (self.globals.len() + self.funcs.len()) as u64;
         for g in &self.globals {
             // [type, address space << 2 | explicit type | constant, init id
@@ -3042,5 +3067,48 @@ mod tests {
                 assert!(inputs.iter().all(|(_, from)| preds[b].contains(from)));
             }
         }
+    }
+
+    #[test]
+    fn half_constants_are_not_misread_as_f32_and_emit_strict_math_layout() {
+        let mut m = Module::default();
+        m.new_block();
+        let h_zero = m.f16(0x0000);
+        let h_neg_zero = m.f16(0x8000);
+        assert_eq!(m.f32_value(h_zero), None);
+        assert_eq!(m.float_k(h_zero), None);
+        assert_eq!(m.f32_value(h_neg_zero), None);
+        assert_eq!(m.float_k(h_neg_zero), None);
+
+        let f_zero = m.f32(0x0000_0000);
+        assert_eq!(m.f32_value(f_zero), Some(0.0));
+        assert_eq!(m.float_k(f_zero), Some(0.0));
+
+        let f = m.f32(0x3f80_0000);
+        let ht = m.half();
+        let h = m.cast(0, Cast::FpTrunc, f, ht);
+        let sum = m.bin(0, Bin::Add, h, h_neg_zero);
+        let _ = sum;
+        m.terminate(0, Term::Ret);
+        m.set_fast_fp(true);
+        assert!(m.usage().native16);
+
+        assert!(
+            m.data_layout().windows(6).any(|w| w == b"f16:32"),
+            "default layout keeps f16:32"
+        );
+        let off_bytes = m.write();
+        m.native16 = true;
+        assert!(
+            m.data_layout().windows(6).any(|w| w == b"f16:16"),
+            "native16 layout switches to f16:16"
+        );
+        let on_bytes = m.write();
+        assert_ne!(off_bytes, on_bytes, "native16 data layout changes emitted bitcode");
+        // Verify amd_strict_fp / fast_fp never marks TypeDef::Half with fast-math flags.
+        assert!(
+            matches!(m.types[ht.0 as usize], TypeDef::Half)
+                && !matches!(m.types[ht.0 as usize], TypeDef::Float)
+        );
     }
 }

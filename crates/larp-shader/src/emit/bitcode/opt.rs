@@ -255,6 +255,8 @@ pub(crate) struct Usage {
     pub heap_samplers: bool,
     /// A 64-bit atomic.
     pub atomic64: bool,
+    /// A 16-bit float or 16-bit integer value (requires SM 6.2 native 16-bit flag).
+    pub native16: bool,
     /// A `dx.op.discard` call.
     pub discard: bool,
     /// A UAV store, atomic, or counter update.
@@ -8020,7 +8022,7 @@ impl Module {
                     let ty = self.insts[p as usize].ty;
                     let select_legal = matches!(
                         self.types[ty.0 as usize],
-                        TypeDef::Int(_) | TypeDef::Float | TypeDef::Double
+                        TypeDef::Int(_) | TypeDef::Half | TypeDef::Float | TypeDef::Double
                     );
                     if vt != vf && !select_legal {
                         phis_ok = false;
@@ -13096,11 +13098,17 @@ impl Module {
                 _ => None,
             }
         };
+        let is16 = |t: Ty| matches!(self.types[t.0 as usize], TypeDef::Half | TypeDef::Int(16));
         for (_, blk) in self.blocks.iter().enumerate().filter(|(b, _)| reached[*b]) {
             for &i in blk.phis.iter().chain(&blk.body) {
                 let inst = &self.insts[i as usize];
                 u.int64 |= wide(inst.ty);
-                for_each_operand(&inst.op, |v| u.int64 |= wide(self.type_of(v)));
+                u.native16 |= is16(inst.ty);
+                for_each_operand(&inst.op, |v| {
+                    let vt = self.type_of(v);
+                    u.int64 |= wide(vt);
+                    u.native16 |= is16(vt);
+                });
                 let Op::Call(f, args) = &inst.op else {
                     continue;
                 };
