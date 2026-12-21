@@ -225,6 +225,11 @@ pub fn loaded() -> bool {
     API.get().is_some()
 }
 
+/// Whether at least one XeSS context is currently alive (lock-free, never loads the runtime).
+pub(crate) fn active() -> bool {
+    CREATED.load(Relaxed) > DESTROYED.load(Relaxed)
+}
+
 fn load() -> Result<String, String> {
     use windows_sys::Win32::System::LibraryLoader::{LOAD_WITH_ALTERED_SEARCH_PATH, LoadLibraryExW};
     let host = crate::host::host().ok_or("no host D3D12 device")?;

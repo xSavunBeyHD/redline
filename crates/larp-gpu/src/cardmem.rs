@@ -603,14 +603,29 @@ fn placement_cap(budget: u64, upscaler: bool) -> u64 {
     if upscaler && budget < SHARE_UNDER { cap.saturating_sub(UPSCALER_ROOM) } else { cap }
 }
 
-/// Whether Ray Reconstruction, frame generation or neural rendering is on,
-/// so takes card memory of its own ([`placement_cap`]).
+/// Whether Ray Reconstruction, frame generation (DLSS, FSR including AMD's
+/// swap-chain proxy before its first generated present, or XeSS), XeSS Super
+/// Resolution, or neural rendering takes card memory of its own ([`placement_cap`]).
 fn upscaler_on() -> bool {
-    takes_room(crate::rr::ready(), crate::dlssfg::generated_each(), crate::nr::holds())
+    takes_room(
+        crate::rr::ready(),
+        crate::dlssfg::generated_each(),
+        crate::fsrfg::proxy() && crate::dlssfg::asked_each() > 0 && !crate::xefg::on(),
+        crate::xefg::presents(),
+        crate::xess::active(),
+        crate::nr::holds(),
+    )
 }
 
-fn takes_room(rr: bool, generated: u32, nr: bool) -> bool {
-    rr || generated > 0 || nr
+fn takes_room(
+    rr: bool,
+    generated: u32,
+    fsr_proxy_fg: bool,
+    xefg_presents: bool,
+    xess_active: bool,
+    nr: bool,
+) -> bool {
+    rr || generated > 0 || fsr_proxy_fg || xefg_presents || xess_active || nr
 }
 
 fn placement_room() -> u64 {
@@ -683,7 +698,7 @@ pub(crate) fn tight_budget() -> bool {
 /// ([`share_pool`]): as a Series S, with a host copy each, the layer held
 /// 9.4 to 9.7 GB on the card. (The system's budget is under the card's
 /// size: a card of 10 GB has about 9.)
-const SHARE_UNDER: u64 = 10 << 30;
+pub(crate) const SHARE_UNDER: u64 = 10 << 30;
 
 /// The budget under which the alias pool's host copies share memory
 /// ([`share_pool`]): cards up to 16 GB. On an RX 9070 XT sharing held 650 MB
@@ -796,10 +811,13 @@ mod tests {
 
     #[test]
     fn neural_rendering_takes_room_as_frame_generation_does() {
-        assert!(!takes_room(false, 0, false));
-        assert!(takes_room(false, 0, true));
-        assert!(takes_room(false, 1, false));
-        assert!(takes_room(true, 0, false));
+        assert!(!takes_room(false, 0, false, false, false, false));
+        assert!(takes_room(false, 0, false, false, false, true));
+        assert!(takes_room(false, 1, false, false, false, false));
+        assert!(takes_room(true, 0, false, false, false, false));
+        assert!(takes_room(false, 0, true, false, false, false));
+        assert!(takes_room(false, 0, false, true, false, false));
+        assert!(takes_room(false, 0, false, false, true, false));
     }
 
     #[test]
