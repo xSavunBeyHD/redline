@@ -1,0 +1,233 @@
+<#
+.SYNOPSIS
+Builds Redline (redline.exe) from the current vodka-rdna checkout and deploys it
+to an isolated runtime directory (default: G:\victory_ports\redline) along with
+play-redline.ps1, without renaming upstream Rust crates/binaries.
+#>
+[CmdletBinding()]
+param(
+    [string]$OutDir = 'G:\victory_ports\redline',
+    [string]$ExeName = 'redline.exe',
+    [string]$TargetDir = $env:CARGO_TARGET_DIR,
+    [switch]$SkipBuild
+)
+
+$ErrorActionPreference = 'Stop'
+
+function Find-Dxc {
+    if ($env:DXC) {
+        $command = Get-Command -Name $env:DXC -CommandType Application -ErrorAction SilentlyContinue |
+            Select-Object -First 1
+        if (-not $command) { throw "DXC points to '$env:DXC', which could not be found." }
+        return $command.Source
+    }
+
+    $kits = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\bin'
+    foreach ($root in @($kits, 'C:\VulkanSDK')) {
+        $relativeDxc = if ($root -eq $kits) { 'x64\dxc.exe' } else { 'Bin\dxc.exe' }
+        $versions = Get-ChildItem -LiteralPath $root -Directory -ErrorAction SilentlyContinue |
+            Where-Object Name -Match '^\d+\.\d+(\.\d+){0,2}$' |
+            Sort-Object { [version]$_.Name } -Descending
+        foreach ($version in $versions) {
+            $candidate = Join-Path $version.FullName $relativeDxc
+            if (Test-Path -LiteralPath $candidate -PathType Leaf) { return $candidate }
+        }
+    }
+
+    $command = Get-Command -Name dxc.exe -CommandType Application -ErrorAction SilentlyContinue |
+        Select-Object -First 1
+    if ($command) { return $command.Source }
+    throw 'DXC could not be found. Install the Windows or Vulkan SDK, or set DXC to dxc.exe.'
+}
+
+function Invoke-Build([string]$Dir, [hashtable]$Env, [scriptblock]$Command) {
+    $previous = @{}
+    foreach ($name in $Env.Keys) {
+        $previous[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
+        [Environment]::SetEnvironmentVariable($name, $Env[$name], 'Process')
+    }
+    Push-Location -LiteralPath $Dir
+    $ErrorActionPreference = 'Continue'
+    try {
+        & $Command
+        if ($LASTEXITCODE -ne 0) { throw "Build step in '$Dir' failed with exit code $LASTEXITCODE." }
+    } finally {
+        Pop-Location
+        foreach ($name in $previous.Keys) {
+            [Environment]::SetEnvironmentVariable($name, $previous[$name], 'Process')
+        }
+    }
+}
+
+$repo = (Get-Item -LiteralPath (Join-Path $PSScriptRoot '..')).FullName
+if (-not $TargetDir) { $TargetDir = Join-Path $repo 'target' }
+$TargetDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($TargetDir)
+$OutDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutDir)
+
+# Guard against accidentally writing into sibling ports/runtime installs.
+$forbidden = @('vodka-rdna-custom', 'vodka-0.7.7', 'Nextena')
+$outLeaf = Split-Path -Leaf $OutDir
+if ($forbidden -contains $outLeaf) {
+    throw "Refusing to deploy into protected folder '$OutDir'."
+}
+
+$targetTriple = 'x86_64-pc-windows-msvc'
+$builtExe = Join-Path $TargetDir "$targetTriple\release\vodka.exe"
+
+$commit = (& git -C $repo rev-parse HEAD 2>$null)
+if ($LASTEXITCODE -eq 0 -and $commit -match '^[0-9a-f]{40}$') {
+    $buildId = $commit.Substring(0, 12) + '-' + (Get-Date).ToUniversalTime().ToString('yyyyMMddHHmmss')
+} else {
+    $buildId = 'dev'
+}
+
+if (-not $SkipBuild) {
+    $dxc = Find-Dxc
+    & $dxc -help | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "DXC failed to start at '$dxc'." }
+    Write-Host "Using DXC: $dxc"
+    Write-Host "Building larp (x86-64-v3, fat LTO, cgu=1), build ID: $buildId"
+
+    Invoke-Build $repo @{
+        DXC = $dxc
+        RUSTFLAGS = '-C target-cpu=x86-64-v3'
+        CARGO_ENCODED_RUSTFLAGS = $null
+        CARGO_TARGET_DIR = $TargetDir
+        CARGO_PROFILE_RELEASE_LTO = 'fat'
+        CARGO_PROFILE_RELEASE_CODEGEN_UNITS = '1'
+        VODKA_BUILD_ID = $buildId
+    } { cargo build --release --locked -p larp --target $targetTriple }
+}
+
+if (-not (Test-Path -LiteralPath $builtExe -PathType Leaf)) {
+    throw "Built executable missing at '$builtExe'."
+}
+
+New-Item -ItemType Directory -Force -Path $OutDir, (Join-Path $OutDir 'scripts'), (Join-Path $OutDir 'licenses') | Out-Null
+
+$destExe = Join-Path $OutDir $ExeName
+Copy-Item -LiteralPath $builtExe -Destination $destExe -Force
+
+# GPL-3.0 license, third-party notices, and runtime download helper.
+Copy-Item -LiteralPath (Join-Path $repo 'LICENSE') -Destination (Join-Path $OutDir 'LICENSE') -Force
+Copy-Item -LiteralPath (Join-Path $repo 'scripts\get-runtimes.ps1') -Destination (Join-Path $OutDir 'scripts\get-runtimes.ps1') -Force
+Copy-Item -LiteralPath (Join-Path $repo 'scripts\shader-pack.sha256') -Destination (Join-Path $OutDir 'scripts\shader-pack.sha256') -Force
+Copy-Item -LiteralPath (Join-Path $repo 'crates\larp-gpu\d3d12ma\LICENSE.txt') -Destination (Join-Path $OutDir 'licenses\D3D12MA-LICENSE.txt') -Force
+Copy-Item -LiteralPath (Join-Path $repo 'crates\larp-gpu\d3d12ma\NOTICES.txt') -Destination (Join-Path $OutDir 'licenses\D3D12MA-NOTICES.txt') -Force
+Copy-Item -LiteralPath (Join-Path $repo 'crates\larp-ultrawide\CREDITS.txt') -Destination (Join-Path $OutDir 'licenses\VI-Ultrawide-CREDITS.txt') -Force
+
+# Isolated launcher script (does not share AppData/data/cache with vodka-rdna-custom).
+$playScript = @'
+<#
+.SYNOPSIS
+Starts the game with Redline (redline.exe) using isolated data and cache folders.
+.PARAMETER Game
+Game folder (containing MicrosoftGame.config) or game executable. Remembered in play-redline.txt.
+.PARAMETER Console
+series-x (default) or series-s.
+.PARAMETER Resolution
+Optional output size, e.g. 1920x1080 or 2560x1440.
+.PARAMETER FrameRate
+Optional frame rate cap (default 60).
+.PARAMETER StreamBudget
+Optional streaming category budget in MiB (passed via --stream-budget).
+.PARAMETER CardBudget
+Optional VRAM card budget cap in MiB (passed via --card-budget).
+.PARAMETER WithXeSS
+Also download Intel XeSS runtime if missing.
+.PARAMETER SkipRuntimeCheck
+Skip checking/downloading shaders, D3D12 Agility SDK, and FSR runtimes.
+#>
+[CmdletBinding()]
+param(
+    [string]$Game,
+    [ValidateSet('series-x', 'series-s')] [string]$Console = 'series-x',
+    [string]$Resolution,
+    [ValidateRange(20, 240)] [int]$FrameRate = 60,
+    [int]$StreamBudget = 0,
+    [int]$CardBudget = 0,
+    [switch]$WithXeSS,
+    [switch]$SkipRuntimeCheck
+)
+
+$ErrorActionPreference = 'Stop'
+$here = $PSScriptRoot
+$exe = Join-Path $here 'redline.exe'
+if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { throw "redline.exe is not beside this script ($here)." }
+
+$note = Join-Path $here 'play-redline.txt'
+if (-not $Game -and (Test-Path -LiteralPath $note -PathType Leaf)) { $Game = (Get-Content -LiteralPath $note -TotalCount 1).Trim() }
+if (-not $Game) { $Game = (Read-Host 'The folder of your copy of the game').Trim('"', ' ') }
+if (Test-Path -LiteralPath $Game -PathType Container) {
+    $manifest = Join-Path $Game 'MicrosoftGame.config'
+    if (-not (Test-Path -LiteralPath $manifest -PathType Leaf)) { throw "No MicrosoftGame.config in '$Game'. Give the game's folder." }
+    $named = [regex]::Match((Get-Content -LiteralPath $manifest -Raw), '<Executable\s[^>]*?Name\s*=\s*["'']([^"''/\\:]+\.exe)["'']', 'IgnoreCase')
+    if (-not $named.Success) { throw "MicrosoftGame.config in '$Game' names no executable." }
+    $Game = Join-Path $Game $named.Groups[1].Value
+}
+if (-not (Test-Path -LiteralPath $Game -PathType Leaf)) { throw "No game at '$Game'." }
+Set-Content -LiteralPath $note -Value $Game -Encoding utf8
+
+if (-not $SkipRuntimeCheck) {
+    $getRuntimes = Join-Path $here 'scripts\get-runtimes.ps1'
+    try {
+        & $getRuntimes -Destination $here -Components Shaders
+    } catch {
+        $shaderDir = Join-Path $here 'shader-replace'
+        if ((Test-Path -LiteralPath $shaderDir -PathType Container) -and (Get-ChildItem -LiteralPath $shaderDir -Filter '*.dxil' -File -ErrorAction SilentlyContinue | Select-Object -First 1)) {
+            Write-Warning "Could not check latest OG VODKA shaders ($($_.Exception.Message)); continuing with local shader-replace/."
+        } else {
+            throw
+        }
+    }
+
+    $need = @()
+    if (-not (Test-Path -LiteralPath (Join-Path $here 'D3D12\D3D12Core.dll'))) { $need += 'D3D12' }
+    if (-not (Test-Path -LiteralPath (Join-Path $here 'fsr\amd_fidelityfx_loader_dx12.dll'))) { $need += 'FSR' }
+    if ($WithXeSS -and -not (Test-Path -LiteralPath (Join-Path $here 'xess\libxess.dll'))) { $need += 'XeSS' }
+    if ($need) {
+        Write-Host "Downloading $($need -join ', ')..."
+        & $getRuntimes -Destination $here -Components $need
+    }
+}
+
+$dataDir = if ($env:LARP_DATA_DIR) { $env:LARP_DATA_DIR } else { Join-Path $here 'data' }
+$cacheDir = if ($env:LARP_CACHE_DIR) { $env:LARP_CACHE_DIR } else { Join-Path $here 'cache' }
+$fsrDir = Join-Path $here 'fsr'
+$xessDir = Join-Path $here 'xess'
+
+$names = 'LARP_DATA_DIR', 'LARP_CACHE_DIR', 'LARP_FSR_PATH', 'LARP_XESS_PATH', 'LARP_RESOLUTION', 'LARP_FRAME_RATE'
+$saved = @{}
+foreach ($k in $names) { $saved[$k] = [Environment]::GetEnvironmentVariable($k, 'Process') }
+try {
+    $env:LARP_DATA_DIR = $dataDir
+    $env:LARP_CACHE_DIR = $cacheDir
+    if (-not $env:LARP_FSR_PATH) { $env:LARP_FSR_PATH = $fsrDir }
+    if (-not $env:LARP_XESS_PATH -and (Test-Path -LiteralPath (Join-Path $xessDir 'libxess.dll'))) { $env:LARP_XESS_PATH = $xessDir }
+    if ($Resolution) { $env:LARP_RESOLUTION = $Resolution }
+    if ($PSBoundParameters.ContainsKey('FrameRate') -or -not $env:LARP_FRAME_RATE) { $env:LARP_FRAME_RATE = "$FrameRate" }
+
+    New-Item -ItemType Directory -Force -Path $env:LARP_DATA_DIR, $env:LARP_CACHE_DIR | Out-Null
+
+    $argsList = @('run', $Game, '--execute', '--console', $Console)
+    if ($StreamBudget -gt 0) { $argsList += @('--stream-budget', "$StreamBudget") }
+    if ($CardBudget -gt 0) { $argsList += @('--card-budget', "$CardBudget") }
+
+    Write-Host "Redline data : $env:LARP_DATA_DIR"
+    Write-Host "Redline cache: $env:LARP_CACHE_DIR"
+    & $exe @argsList
+    $code = $LASTEXITCODE
+} finally {
+    foreach ($k in $names) { [Environment]::SetEnvironmentVariable($k, $saved[$k], 'Process') }
+}
+exit $code
+'@
+
+Set-Content -LiteralPath (Join-Path $OutDir 'play-redline.ps1') -Value $playScript -Encoding utf8
+
+$info = Get-Item -LiteralPath $destExe
+$hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $destExe).Hash.ToLowerInvariant()
+Write-Host "Deployed: $destExe ($($info.Length) bytes)"
+Write-Host "SHA-256 : $hash"
+Write-Host "Build ID: $buildId"
+Write-Host "Launcher: $(Join-Path $OutDir 'play-redline.ps1')"
