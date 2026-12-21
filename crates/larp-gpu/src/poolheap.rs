@@ -1148,16 +1148,52 @@ fn alias_pool_high() -> bool {
     })
 }
 
+fn parse_alias_overlap_limit(value: Option<&str>) -> Option<bool> {
+    match value?.trim().to_ascii_lowercase().as_str() {
+        "1" | "on" | "true" | "yes" => Some(true),
+        "0" | "off" | "false" | "no" => Some(false),
+        _ => None,
+    }
+}
+
+fn alias_overlap_limit_for(asked: Option<bool>, rdna2: bool, tight: bool) -> bool {
+    asked.unwrap_or(!(rdna2 && tight))
+}
+
 /// Whether alias-pool host overlaps are bounded to each pair's common console bytes
-/// (`LARP_ALIAS_OVERLAP_LIMIT`: unset or anything but `0` is on; issue #215 / larpcity #1816).
+/// (`LARP_ALIAS_OVERLAP_LIMIT`: `1`/`0` overrides; default is off on RDNA 2 cards
+/// under a tight VRAM budget, where disabling it cut RX 6600 AliasPool from
+/// 1,433 MB to 660 MB with clean shoreline output, and on elsewhere;
+/// issue #215 / larpcity #1816).
 fn alias_overlap_limit() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| {
-        let on = std::env::var_os("LARP_ALIAS_OVERLAP_LIMIT")
-            .is_none_or(|v| v.to_str().map(str::trim) != Some("0"));
-        tracing::info!(on, "alias pool: common-byte overlap limit (LARP_ALIAS_OVERLAP_LIMIT)");
-        on
-    })
+    static ENV: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
+    static AUTO: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    static LOGGED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+    let asked = *ENV.get_or_init(|| {
+        parse_alias_overlap_limit(std::env::var("LARP_ALIAS_OVERLAP_LIMIT").ok().as_deref())
+    });
+    let ready = crate::host::host().is_some() && crate::cardmem::figures().is_some();
+    let on = match asked {
+        Some(on) => on,
+        None if ready => *AUTO.get_or_init(|| {
+            alias_overlap_limit_for(
+                None,
+                larp_shader::emit::host_is_rdna2(),
+                crate::cardmem::tight_budget(),
+            )
+        }),
+        None => true,
+    };
+    if asked.is_some() || AUTO.get().is_some() {
+        LOGGED.get_or_init(|| {
+            tracing::info!(
+                on,
+                auto = asked.is_none(),
+                "alias pool: common-byte overlap limit (LARP_ALIAS_OVERLAP_LIMIT)"
+            );
+        });
+    }
+    on
 }
 
 /// Quick format/dimension/flag check for the shoreline RGBA32F UAV and
@@ -1503,5 +1539,27 @@ mod tiled_layout_tests {
         assert_eq!(reserved_desc(&texture).Alignment, 0);
         let buffer = buffer_desc(1 << 16);
         assert_eq!(reserved_desc(&buffer).Layout, buffer.Layout);
+    }
+
+    #[test]
+    fn alias_overlap_limit_defaults_off_on_rdna2_tight_budget_with_env_override() {
+        assert!(!alias_overlap_limit_for(None, true, true));
+        assert!(alias_overlap_limit_for(None, true, false));
+        assert!(alias_overlap_limit_for(None, false, true));
+        assert!(alias_overlap_limit_for(None, false, false));
+
+        for unset in [None, Some(""), Some("auto")] {
+            assert_eq!(parse_alias_overlap_limit(unset), None);
+        }
+        for on in [Some("1"), Some("on"), Some("TRUE"), Some("yes")] {
+            let parsed = parse_alias_overlap_limit(on);
+            assert_eq!(parsed, Some(true));
+            assert!(alias_overlap_limit_for(parsed, true, true));
+        }
+        for off in [Some("0"), Some("off"), Some("False"), Some("no")] {
+            let parsed = parse_alias_overlap_limit(off);
+            assert_eq!(parsed, Some(false));
+            assert!(!alias_overlap_limit_for(parsed, false, false));
+        }
     }
 }
