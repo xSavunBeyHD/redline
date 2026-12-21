@@ -49,6 +49,11 @@ pub(super) fn sync_latest_og_shaders(
     if !config.paths.shader_replace.as_os_str().is_empty() {
         return Ok(());
     }
+    let local_dir = root.join("shader-replace");
+    if output.status.kind == Kind::Play && crate::runtimes::has_local_shaders(&local_dir) {
+        output.note("Using existing local shader-replace/; skipping upstream shader check for instant launch.");
+        return Ok(());
+    }
     output.note("Checking latest upstream shader pack shaders…");
     output.message("Checking latest upstream shader pack shaders…");
     match crate::runtimes::sync_latest_shaders(
