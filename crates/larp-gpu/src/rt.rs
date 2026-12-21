@@ -1117,6 +1117,7 @@ impl Structure {
 struct PostBuild {
     resource: ID3D12Resource,
     data: *mut u8,
+    bytes: u64,
 }
 
 // SAFETY: D3D12 objects are free-threaded; `data` is a persistent mapping only read.
@@ -4464,16 +4465,39 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
     // title work via a global UAV barrier. Otherwise we need a global UAV
     // barrier here because builds read title geometry buffers and may use the
     // title's scratch buffer, neither of whose resources are known here.
+    let staged = post
+        .as_ref()
+        .filter(|_| stage_post_build())
+        .and_then(|p| buffer(p.bytes, D3D12_RESOURCE_STATE_COPY_DEST, "ray tracing post-build staging"));
     let mut before = Vec::new();
     if !passes {
         before.push(uav_barrier());
     }
     if let Some(p) = &post {
-        before.push(transition(&p.resource, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS));
+        let to = if staged.is_some() {
+            D3D12_RESOURCE_STATE_COPY_SOURCE
+        } else {
+            D3D12_RESOURCE_STATE_UNORDERED_ACCESS
+        };
+        before.push(transition(&p.resource, D3D12_RESOURCE_STATE_COMMON, to));
     }
     if !before.is_empty() {
         // SAFETY: an open list; the post-build buffer starts in common.
         unsafe { l4.ResourceBarrier(&before) };
+    }
+    if let (Some(p), Some(s)) = (&post, &staged) {
+        // Zero the active prefix of the device-local UAV staging buffer from
+        // the CPU-zeroed post-build buffer before any build writes to it.
+        // SAFETY: an open list; `p.resource` is COPY_SOURCE, `s` is COPY_DEST,
+        // and both are at least `p.bytes` bytes.
+        unsafe {
+            l4.CopyBufferRegion(s, 0, &p.resource, 0, p.bytes);
+            l4.ResourceBarrier(&[transition(
+                s,
+                D3D12_RESOURCE_STATE_COPY_DEST,
+                D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+            )]);
+        }
     }
     l.note_rt_write();
     l.used_pipeline_static("[layer: host ray-tracing builds]");
@@ -4492,9 +4516,12 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
     // SAFETY: an open list; the structures, scratch and inputs live while the list holds
     // them; the geometry descriptions live through the calls.
     unsafe {
-        // (the post-build buffer's GPU address: a live buffer)
-        let post_gpu = post.as_ref().map_or(0, |p| p.resource.GetGPUVirtualAddress());
-        let mut batch = (descs.len() > 1).then(BuildBatch::default);
+        // (the post-build buffer's GPU address: staged device-local UAV or shared buffer)
+        let post_gpu = staged
+            .as_ref()
+            .or_else(|| post.as_ref().map(|p| &p.resource))
+            .map_or(0, |r| r.GetGPUVirtualAddress());
+        let mut batch = (descs.len() > 1).then(|| BuildBatch::with_cap(rdna2_build_cap()));
         for ((desc, k, slot), (at, scratch_size, result_size)) in descs.iter_mut().zip(build_memory) {
             desc.ScratchAccelerationStructureData = match at {
                 Ok(title) => title,
@@ -4536,10 +4563,24 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
         } else {
             vec![uav_barrier()]
         };
-        if let Some(p) = &post {
+        if let Some(s) = &staged {
+            after.push(transition(s, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE));
+            if let Some(p) = &post {
+                after.push(transition(&p.resource, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COPY_DEST));
+            }
+        } else if let Some(p) = &post {
             after.push(transition(&p.resource, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE));
         }
         l4.ResourceBarrier(&after);
+        if let (Some(p), Some(s)) = (&post, &staged) {
+            l4.CopyBufferRegion(&p.resource, 0, s, 0, p.bytes);
+            l4.ResourceBarrier(&[transition(
+                &p.resource,
+                D3D12_RESOURCE_STATE_COPY_DEST,
+                D3D12_RESOURCE_STATE_COPY_SOURCE,
+            )]);
+            l.keep(s);
+        }
     }
     for (dest, resource, gpu, span, holds, build_gen) in &tops {
         shown_built(l, *dest, resource, *gpu, span, holds, *build_gen);
@@ -4587,16 +4628,23 @@ impl InstanceBatch {
 }
 
 /// Builds at one level can overlap while both results and scratch are
-/// disjoint. Updates in this path read their own destination. A TLAS can
-/// read any mapped BLAS, so changing levels ends the batch.
+/// disjoint (and within `max_in_flight` on RDNA 2). Updates in this path read
+/// their own destination. A TLAS can read any mapped BLAS, so changing levels
+/// ends the batch.
 #[derive(Default)]
 struct BuildBatch {
     top: Option<bool>,
     results: BTreeMap<u64, u64>,
     scratch: BTreeMap<u64, u64>,
+    in_flight: usize,
+    max_in_flight: Option<usize>,
 }
 
 impl BuildBatch {
+    fn with_cap(max_in_flight: Option<usize>) -> Self {
+        Self { max_in_flight, ..Self::default() }
+    }
+
     /// Adds a build and says whether a UAV barrier must precede it.
     fn push(&mut self, top: bool, dest: u64, result_size: u64, scratch: u64, scratch_size: u64) -> bool {
         let dest_end = dest.saturating_add(result_size.max(1));
@@ -4605,15 +4653,18 @@ impl BuildBatch {
             ranges.range(..end).next_back().is_some_and(|(_, &last_end)| at < last_end)
         };
         let barrier = self.top.is_some_and(|old| old != top)
+            || self.max_in_flight.is_some_and(|cap| self.in_flight >= cap)
             || overlaps(&self.results, dest, dest_end)
             || overlaps(&self.scratch, scratch, scratch_end);
         if barrier {
             self.results.clear();
             self.scratch.clear();
+            self.in_flight = 0;
         }
         self.top = Some(top);
         self.results.insert(dest, dest_end);
         self.scratch.insert(scratch, scratch_end);
+        self.in_flight += 1;
         barrier
     }
 }
@@ -4714,6 +4765,41 @@ mod build_batch_tests {
         assert!(!batch.push(true, 0x2100, 0x100, 0xA100, 0x100));
         assert!(batch.push(false, 0x3000, 0x100, 0xB000, 0x100));
     }
+
+    #[test]
+    fn rdna2_build_cap_breaks_batch_after_four_disjoint_builds() {
+        let mut batch = BuildBatch::with_cap(super::rdna2_build_cap_for(true));
+        for i in 0..4u64 {
+            assert!(!batch.push(false, 0x1000 + i * 0x200, 0x100, 0x8000 + i * 0x200, 0x100));
+        }
+        assert!(batch.push(false, 0x2000, 0x100, 0x9000, 0x100), "5th disjoint build inserts barrier");
+        for i in 1..4u64 {
+            assert!(!batch.push(false, 0x2000 + i * 0x200, 0x100, 0x9000 + i * 0x200, 0x100));
+        }
+        assert!(batch.push(false, 0x3000, 0x100, 0xA000, 0x100));
+
+        let mut uncapped = BuildBatch::with_cap(super::rdna2_build_cap_for(false));
+        for i in 0..8u64 {
+            assert!(!uncapped.push(false, 0x1000 + i * 0x200, 0x100, 0x8000 + i * 0x200, 0x100));
+        }
+    }
+
+    #[test]
+    fn rt_stage_post_build_defaults_on_for_rdna2_with_env_override() {
+        for unset in [None, Some(""), Some("auto")] {
+            assert_eq!(super::parse_rt_stage_post_build(unset), None);
+        }
+        for on in [Some("1"), Some("on"), Some("TRUE"), Some("yes")] {
+            assert_eq!(super::parse_rt_stage_post_build(on), Some(true));
+        }
+        for off in [Some("0"), Some("off"), Some("False"), Some("no")] {
+            assert_eq!(super::parse_rt_stage_post_build(off), Some(false));
+        }
+        assert!(super::rt_stage_post_build_for(None, true));
+        assert!(!super::rt_stage_post_build_for(None, false));
+        assert!(!super::rt_stage_post_build_for(Some(false), true));
+        assert!(super::rt_stage_post_build_for(Some(true), false));
+    }
 }
 
 /// D3D12's (and the title's build descriptions') `ALLOW_COMPACTION` build flag.
@@ -4722,14 +4808,15 @@ const ALLOW_COMPACTION: u32 = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG
 /// A [`PostBuild`] of `qwords` qwords, zeroed; `None` (counted: no buffer) when it cannot be
 /// made, and then the call's structures have no compacted size.
 fn post_build(qwords: u64) -> Option<Arc<PostBuild>> {
-    let (resource, data) = host()?.shared_scratch(crate::hostmem::Pool::RayTracing, qwords * 8).or_else(|| {
+    let bytes = qwords * 8;
+    let (resource, data) = host()?.shared_scratch(crate::hostmem::Pool::RayTracing, bytes).or_else(|| {
         C[C_NO_MEMORY].fetch_add(1, Ordering::Relaxed);
         None
     })?;
     crate::host::name(&resource, || "host ray tracing: compacted sizes".into());
     // SAFETY: the mapping of a buffer of that many bytes.
-    unsafe { std::ptr::write_bytes(data, 0, qwords as usize * 8) };
-    Some(Arc::new(PostBuild { resource, data }))
+    unsafe { std::ptr::write_bytes(data, 0, bytes as usize) };
+    Some(Arc::new(PostBuild { resource, data, bytes }))
 }
 
 /// After the builds of [`record_jobs`] on `l` (their post-build information
@@ -5038,6 +5125,57 @@ fn uav_barriers_or_global<'a>(resources: impl IntoIterator<Item = &'a ID3D12Reso
 fn scoped_rt_barriers() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("LARP_RT_SCOPED_BARRIERS").is_some_and(|v| v == "1"))
+}
+
+const RDNA2_MAX_CONCURRENT_BUILDS: usize = 4;
+
+fn rdna2_build_cap_for(rdna2: bool) -> Option<usize> {
+    rdna2.then_some(RDNA2_MAX_CONCURRENT_BUILDS)
+}
+
+fn rdna2_build_cap() -> Option<usize> {
+    static CAP: OnceLock<Option<usize>> = OnceLock::new();
+    *CAP.get_or_init(|| {
+        let cap = rdna2_build_cap_for(larp_shader::emit::host_is_rdna2());
+        if let Some(n) = cap {
+            tracing::info!(
+                max_concurrent = n,
+                "host ray tracing: capping concurrent RDNA 2 acceleration-structure builds"
+            );
+        }
+        cap
+    })
+}
+
+fn parse_rt_stage_post_build(value: Option<&str>) -> Option<bool> {
+    match value?.trim().to_ascii_lowercase().as_str() {
+        "1" | "on" | "true" | "yes" => Some(true),
+        "0" | "off" | "false" | "no" => Some(false),
+        _ => None,
+    }
+}
+
+fn rt_stage_post_build_for(asked: Option<bool>, rdna2: bool) -> bool {
+    asked.unwrap_or(rdna2)
+}
+
+/// Whether post-build compacted-size queries are staged through a zeroed
+/// device-local UAV buffer before copying back to host-visible memory
+/// (`LARP_RT_STAGE_POST_BUILD=0|1`; default on for RDNA 2, off elsewhere).
+fn stage_post_build() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let asked = parse_rt_stage_post_build(std::env::var("LARP_RT_STAGE_POST_BUILD").ok().as_deref());
+        let on = rt_stage_post_build_for(asked, larp_shader::emit::host_is_rdna2());
+        if on || asked.is_some() {
+            tracing::info!(
+                on,
+                auto = asked.is_none(),
+                "host ray tracing: post-build UAV staging (LARP_RT_STAGE_POST_BUILD)"
+            );
+        }
+        on
+    })
 }
 
 /// Whether a global wait stands between the position copies and the builds: NVIDIA under Wine.
