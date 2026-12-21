@@ -310,6 +310,7 @@ fn build() -> &'static [u8; 32] {
         hash.update(&[u8::from(larp_shader::emit::loop_tails_enabled())]);
         hash.update(&larp_shader::emit::host_max_wave().to_le_bytes());
         hash.update(&larp_shader::emit::host_float_bits().to_le_bytes());
+        hash.update(&[u8::from(larp_shader::emit::f16_alu_enabled())]);
         hash_amd_settings(&mut hash);
         // Effective values of AMD-default lowering switches (`LARP_UNIFORM_FIRST_LANE`,
         // `LARP_LOOP_EXIT`), which depend on `host_is_amd()` even when unset in env.
