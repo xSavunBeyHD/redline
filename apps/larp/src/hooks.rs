@@ -393,6 +393,7 @@ fn budget_now(output: Option<(u32, u32)>) -> Option<(u32, u32)> {
 }
 
 /// The budget for a `w` x `h` output (`None` before the size is known).
+#[cfg(test)]
 fn backbuffer_budget_for(w: u32, h: u32, separate_4k_ui: bool) -> Option<u32> {
     backbuffer_budget_for_ui(w, h, separate_4k_ui, true)
 }
