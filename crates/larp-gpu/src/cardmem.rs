@@ -120,10 +120,15 @@ pub(crate) struct Figures {
 
 impl Figures {
     /// What the layer aims to stay under: the budget less a thirty-second
-    /// of it, at least [`MARGIN_LEAST`].
+    /// of it, at least [`MARGIN_LEAST`], or `LARP_CARD_HEADROOM_MB` when set.
     /// (LarpCity PR #5691.)
     pub(crate) fn target(&self) -> u64 {
-        self.budget.saturating_sub((self.budget / 32).max(MARGIN_LEAST))
+        self.target_with_headroom(card_headroom_override())
+    }
+
+    fn target_with_headroom(&self, headroom_override: Option<u64>) -> u64 {
+        let margin = headroom_override.unwrap_or_else(|| (self.budget / 32).max(MARGIN_LEAST));
+        self.budget.saturating_sub(margin)
     }
 
     /// The free space the streamed textures' heaps are held at while the
@@ -144,6 +149,24 @@ const MARGIN_LEAST: u64 = 160 << 20;
 /// The bounds of [`Figures::reserve`].
 const RESERVE_LEAST: u64 = 256 << 20;
 const RESERVE_MOST: u64 = 1 << 30;
+const MAX_HEADROOM_MB: u64 = 4096;
+
+fn parse_headroom_mb(value: Option<&str>) -> Option<u64> {
+    let mb: u64 = value?.trim().parse().ok()?;
+    Some(mb.min(MAX_HEADROOM_MB) << 20)
+}
+
+/// Optional VRAM target headroom override in MiB (`LARP_CARD_HEADROOM_MB`).
+fn card_headroom_override() -> Option<u64> {
+    static OVERRIDE: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
+    *OVERRIDE.get_or_init(|| {
+        let parsed = parse_headroom_mb(std::env::var("LARP_CARD_HEADROOM_MB").ok().as_deref());
+        if let Some(bytes) = parsed {
+            tracing::info!(headroom_mb = bytes >> 20, "card memory: custom target headroom (LARP_CARD_HEADROOM_MB)");
+        }
+        parsed
+    })
+}
 
 /// How long figures are held when no frame begins (a load).
 const HELD: Duration = Duration::from_millis(50);
@@ -307,6 +330,10 @@ pub(crate) struct Sample {
     pub(crate) card_over: bool,
     /// The card's use is past the system's VRAM budget (Windows paging risk).
     pub(crate) card_over_budget: bool,
+    /// Transient FG burst past the OS budget (within [`UPSCALER_ROOM`], no
+    /// paging stall, no pool refusals): thin far/middle mips but keep band 3
+    /// (nearest textures) at full detail.
+    pub(crate) fg_burst: bool,
 }
 
 pub(crate) const MOST_PRESSURE: u32 = 4;
@@ -345,8 +372,9 @@ impl Pressure {
         // CARD_OVER_MOST and holds there so near textures stay sharp. Once
         // VRAM use actually exceeds the OS budget (`card_over_budget`), paging
         // into system RAM causes multi-second hitches, so allow stepping all
-        // the way to MOST_PRESSURE (even when the user already set 1 level down).
-        let card_cap = if s.card_over_budget { MOST_PRESSURE } else { CARD_OVER_MOST };
+        // the way to MOST_PRESSURE — except during a bounded FG burst with no
+        // paging stall and no pool refusals (`fg_burst`), which keeps band 3 intact.
+        let card_cap = if s.card_over_budget && !s.fg_burst { MOST_PRESSURE } else { CARD_OVER_MOST };
         let card_pressed = (s.card_over || s.card_over_budget) && self.level < card_cap;
         let pressed = s.refused > 0 || card_pressed;
         if pressed {
@@ -408,6 +436,29 @@ fn sheds_for_stall(new_stall: bool, on: bool, card: Option<Figures>) -> bool {
     new_stall && on && card.is_some_and(|f| f.used >= f.target())
 }
 
+fn fg_active() -> bool {
+    crate::dlssfg::generated_each() > 0
+        || (crate::fsrfg::proxy() && crate::dlssfg::asked_each() > 0 && !crate::xefg::on())
+        || crate::xefg::presents()
+}
+
+fn fg_burst_holds_near(
+    card_over_budget: bool,
+    paging_stalled: bool,
+    refused: u64,
+    pool_milli: u64,
+    fg_on: bool,
+    card: Option<Figures>,
+    grace: u64,
+) -> bool {
+    card_over_budget
+        && !paging_stalled
+        && refused == 0
+        && pool_milli < 900
+        && fg_on
+        && card.is_some_and(|f| f.used <= f.budget.saturating_add(grace))
+}
+
 /// Steps the pressure once for the title's frame `frame`; called as the
 /// frame begins (`crate::frame`). A second call for the same frame does
 /// nothing.
@@ -436,10 +487,19 @@ pub(crate) fn pressure_tick(frame: u64) {
     let card_over = paging_stalled || card.is_some_and(|f| f.used > f.target());
     let card_over_budget = paging_stalled || card.is_some_and(|f| f.used > f.budget);
     let pool_milli = if budget == 0 { 0 } else { (u128::from(used) * 1000 / u128::from(budget)) as u64 };
+    let fg_burst = fg_burst_holds_near(
+        card_over_budget,
+        paging_stalled,
+        refused,
+        pool_milli,
+        fg_active(),
+        card,
+        UPSCALER_ROOM,
+    );
     if frame % SUMMARY_FRAMES == 0 {
         summary(p.level, used, budget, refused);
     }
-    if let Some(level) = p.step(Sample { refused, pool_milli, card_over, card_over_budget }) {
+    if let Some(level) = p.step(Sample { refused, pool_milli, card_over, card_over_budget, fg_burst }) {
         PRESSURE_LEVEL.store(u64::from(level), Relaxed);
         tracing::info!(
             level,
@@ -448,6 +508,7 @@ pub(crate) fn pressure_tick(frame: u64) {
             refused,
             card_over,
             card_over_budget,
+            fg_burst,
             "streaming pressure: far streamed textures thinned to level {level} of {MOST_PRESSURE} (0: as the title \
              chooses); the nearest keep their detail longest"
         );
@@ -859,8 +920,8 @@ mod tests {
     }
 
     // LarpCity PR #5691: the streaming pressure.
-    const PRESSED: Sample = Sample { refused: 1000, pool_milli: 1000, card_over: false, card_over_budget: false };
-    const CALM: Sample = Sample { refused: 0, pool_milli: 700, card_over: false, card_over_budget: false };
+    const PRESSED: Sample = Sample { refused: 1000, pool_milli: 1000, card_over: false, card_over_budget: false, fg_burst: false };
+    const CALM: Sample = Sample { refused: 0, pool_milli: 700, card_over: false, card_over_budget: false, fg_burst: false };
 
     fn run(p: &mut Pressure, s: Sample, frames: u32) -> Vec<u32> {
         (0..frames).filter_map(|_| p.step(s)).collect()
@@ -887,7 +948,7 @@ mod tests {
     fn a_card_with_room_is_never_thinned() {
         let mut p = Pressure::default();
         assert!(run(&mut p, CALM, 10_000).is_empty());
-        assert!(run(&mut p, Sample { refused: 0, pool_milli: 950, card_over: false, card_over_budget: false }, 10_000).is_empty());
+        assert!(run(&mut p, Sample { refused: 0, pool_milli: 950, card_over: false, card_over_budget: false, fg_burst: false }, 10_000).is_empty());
         assert_eq!(p.level, 0);
     }
 
@@ -898,12 +959,12 @@ mod tests {
         // Held at the most.
         assert!(run(&mut p, PRESSED, 1000).is_empty());
         // A full pool that takes what it asks for holds the level.
-        assert!(run(&mut p, Sample { refused: 0, pool_milli: 990, card_over: false, card_over_budget: false }, 10_000).is_empty());
+        assert!(run(&mut p, Sample { refused: 0, pool_milli: 990, card_over: false, card_over_budget: false, fg_burst: false }, 10_000).is_empty());
         assert_eq!(run(&mut p, CALM, LOWER_FRAMES - 1), Vec::<u32>::new());
         assert_eq!(run(&mut p, CALM, 1), [3]);
         // The card past its target presses as refusals do.
         let mut q = Pressure::default();
-        assert_eq!(run(&mut q, Sample { refused: 0, pool_milli: 500, card_over: true, card_over_budget: false }, RAISE_FRAMES), [1]);
+        assert_eq!(run(&mut q, Sample { refused: 0, pool_milli: 500, card_over: true, card_over_budget: false, fg_burst: false }, RAISE_FRAMES), [1]);
     }
 
     #[test]
@@ -921,7 +982,7 @@ mod tests {
     #[test]
     fn a_paging_stall_raises_the_pressure_at_once() {
         // As `pressure_tick` steps it: a stall counts as over the budget.
-        const STALLED: Sample = Sample { refused: 0, pool_milli: 500, card_over: true, card_over_budget: true };
+        const STALLED: Sample = Sample { refused: 0, pool_milli: 500, card_over: true, card_over_budget: true, fg_burst: false };
         let mut p = Pressure::default();
         p.paging_stalled();
         assert_eq!(run(&mut p, STALLED, 1), [1], "the first frame after the stall, not the eighth");
@@ -946,14 +1007,28 @@ mod tests {
     }
 
     #[test]
+    fn card_headroom_env_override_parses_and_clamps_safely() {
+        assert_eq!(parse_headroom_mb(None), None);
+        assert_eq!(parse_headroom_mb(Some("")), None);
+        assert_eq!(parse_headroom_mb(Some("abc")), None);
+        assert_eq!(parse_headroom_mb(Some("-5")), None);
+        assert_eq!(parse_headroom_mb(Some(" 512 ")), Some(512 << 20));
+        assert_eq!(parse_headroom_mb(Some("99999")), Some(MAX_HEADROOM_MB << 20));
+
+        let rx6600 = Figures { budget: 7042 << 20, system: 7042 << 20, used: 0 };
+        assert_eq!(rx6600.target_with_headroom(parse_headroom_mb(Some("512"))), (7042 - 512) << 20);
+        assert_eq!(rx6600.target_with_headroom(None), rx6600.target());
+    }
+
+    #[test]
     fn the_card_past_its_target_thins_far_bands_only_and_holds() {
-        const OVER: Sample = Sample { refused: 0, pool_milli: 500, card_over: true, card_over_budget: false };
+        const OVER: Sample = Sample { refused: 0, pool_milli: 500, card_over: true, card_over_budget: false, fg_burst: false };
         let mut p = Pressure::default();
         // Raised to the card's most and held there, however long.
         assert_eq!(run(&mut p, OVER, 100_000), (1..=CARD_OVER_MOST).collect::<Vec<_>>());
         // Refusals raise past it; the card past its target alone then
         // lowers back to its most, not below.
-        let hot = Sample { refused: 5, pool_milli: 1000, card_over: true, card_over_budget: false };
+        let hot = Sample { refused: 5, pool_milli: 1000, card_over: true, card_over_budget: false, fg_burst: false };
         assert_eq!(run(&mut p, hot, RAISE_FRAMES * 2), [3, 4]);
         let levels = run(&mut p, OVER, 1_000_000);
         assert_eq!(levels.last(), Some(&CARD_OVER_MOST));
@@ -962,8 +1037,8 @@ mod tests {
 
     #[test]
     fn the_card_past_its_os_budget_steps_to_max_pressure_and_recovers() {
-        const OVER_BUDGET: Sample = Sample { refused: 0, pool_milli: 500, card_over: true, card_over_budget: true };
-        const OVER_TARGET: Sample = Sample { refused: 0, pool_milli: 500, card_over: true, card_over_budget: false };
+        const OVER_BUDGET: Sample = Sample { refused: 0, pool_milli: 500, card_over: true, card_over_budget: true, fg_burst: false };
+        const OVER_TARGET: Sample = Sample { refused: 0, pool_milli: 500, card_over: true, card_over_budget: false, fg_burst: false };
         let mut p = Pressure::default();
         assert_eq!(run(&mut p, OVER_BUDGET, RAISE_FRAMES * MOST_PRESSURE), [1, 2, 3, 4]);
         assert!(run(&mut p, OVER_BUDGET, 10_000).is_empty());
@@ -973,6 +1048,27 @@ mod tests {
         // Dropping under target relaxes all the way to 0.
         let levels = run(&mut p, CALM, 1_000_000);
         assert_eq!(levels.last(), Some(&0));
+    }
+
+    #[test]
+    fn fg_burst_keeps_near_mip_band_intact_until_stall_refusal_or_excess_overrun() {
+        let budget = 7042u64 << 20;
+        let card = |over_mb: u64| Some(Figures { budget, system: budget, used: budget + (over_mb << 20) });
+        assert!(fg_burst_holds_near(true, false, 0, 600, true, card(370), UPSCALER_ROOM));
+        assert!(!fg_burst_holds_near(true, true, 0, 600, true, card(370), UPSCALER_ROOM), "paging stall");
+        assert!(!fg_burst_holds_near(true, false, 1, 600, true, card(370), UPSCALER_ROOM), "refusal");
+        assert!(!fg_burst_holds_near(true, false, 0, 900, true, card(370), UPSCALER_ROOM), "pool full");
+        assert!(!fg_burst_holds_near(true, false, 0, 600, false, card(370), UPSCALER_ROOM), "FG off");
+        assert!(!fg_burst_holds_near(true, false, 0, 600, true, card(600), UPSCALER_ROOM), "past grace");
+
+        const BURST: Sample = Sample { refused: 0, pool_milli: 600, card_over: true, card_over_budget: true, fg_burst: true };
+        let mut p = Pressure::default();
+        assert_eq!(run(&mut p, BURST, 10_000), (1..=CARD_OVER_MOST).collect::<Vec<_>>());
+        assert_eq!(adaptive_drop(p.level, 3), 0, "band 3 stays full resolution");
+        assert_eq!(adaptive_drop(p.level, 0), 1, "far bands still thin");
+        // Escalates if burst turns into a true overrun / stall.
+        const HARD_OVER: Sample = Sample { refused: 0, pool_milli: 600, card_over: true, card_over_budget: true, fg_burst: false };
+        assert_eq!(run(&mut p, HARD_OVER, RAISE_FRAMES * 2), [3, 4]);
     }
 
     #[test]
