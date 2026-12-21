@@ -130,11 +130,13 @@ Output size, default 1920x1080 (e.g. 1280x720, 1920x1080, 2560x1440).
 .PARAMETER FrameRate
 Optional frame rate cap (default 60).
 .PARAMETER StreamBudget
-Optional streaming category budget in MiB (passed via --stream-budget).
+Streaming category budget in MiB (default 2000 for 8 GB VRAM; 0 uses auto).
 .PARAMETER CardBudget
 Optional VRAM card budget cap in MiB (passed via --card-budget).
 .PARAMETER WithXeSS
 Also download Intel XeSS runtime if missing.
+.PARAMETER Diagnose
+Enable D3D12 DRED auto breadcrumbs/page faults and save output to logs\redline-<timestamp>.log.
 .PARAMETER SkipRuntimeCheck
 Skip checking/downloading shaders, D3D12 Agility SDK, and FSR runtimes.
 #>
@@ -144,9 +146,10 @@ param(
     [ValidateSet('series-x', 'series-s')] [string]$Console = 'series-s',
     [string]$Resolution = '1920x1080',
     [ValidateRange(20, 240)] [int]$FrameRate = 60,
-    [int]$StreamBudget = 0,
+    [int]$StreamBudget = 2000,
     [int]$CardBudget = 0,
     [switch]$WithXeSS,
+    [switch]$Diagnose,
     [switch]$SkipRuntimeCheck
 )
 
@@ -196,7 +199,7 @@ $cacheDir = if ($env:LARP_CACHE_DIR) { $env:LARP_CACHE_DIR } else { Join-Path $h
 $fsrDir = Join-Path $here 'fsr'
 $xessDir = Join-Path $here 'xess'
 
-$names = 'LARP_DATA_DIR', 'LARP_CACHE_DIR', 'LARP_FSR_PATH', 'LARP_XESS_PATH', 'LARP_RESOLUTION', 'LARP_FRAME_RATE'
+$names = 'LARP_DATA_DIR', 'LARP_CACHE_DIR', 'LARP_FSR_PATH', 'LARP_XESS_PATH', 'LARP_RESOLUTION', 'LARP_FRAME_RATE', 'LARP_D3D12_DRED'
 $saved = @{}
 foreach ($k in $names) { $saved[$k] = [Environment]::GetEnvironmentVariable($k, 'Process') }
 try {
@@ -206,6 +209,7 @@ try {
     if (-not $env:LARP_XESS_PATH -and (Test-Path -LiteralPath (Join-Path $xessDir 'libxess.dll'))) { $env:LARP_XESS_PATH = $xessDir }
     if ($Resolution) { $env:LARP_RESOLUTION = $Resolution }
     if ($PSBoundParameters.ContainsKey('FrameRate') -or -not $env:LARP_FRAME_RATE) { $env:LARP_FRAME_RATE = "$FrameRate" }
+    if ($Diagnose -and -not $env:LARP_D3D12_DRED) { $env:LARP_D3D12_DRED = 'auto' }
 
     New-Item -ItemType Directory -Force -Path $env:LARP_DATA_DIR, $env:LARP_CACHE_DIR | Out-Null
 
@@ -213,11 +217,21 @@ try {
     if ($StreamBudget -gt 0) { $argsList += @('--stream-budget', "$StreamBudget") }
     if ($CardBudget -gt 0) { $argsList += @('--card-budget', "$CardBudget") }
 
-    Write-Host "Redline mode : $Console @ $Resolution (cap ${FrameRate} FPS)"
+    Write-Host "Redline mode : $Console @ $Resolution (cap ${FrameRate} FPS, stream budget: $StreamBudget MiB)"
     Write-Host "Redline data : $env:LARP_DATA_DIR"
     Write-Host "Redline cache: $env:LARP_CACHE_DIR"
-    & $exe @argsList
-    $code = $LASTEXITCODE
+    if ($Diagnose) {
+        $logsDir = Join-Path $here 'logs'
+        New-Item -ItemType Directory -Force -Path $logsDir | Out-Null
+        $logFile = Join-Path $logsDir ('redline-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '.log')
+        Write-Host "Redline diag : DRED=$env:LARP_D3D12_DRED, log=$logFile"
+        $ErrorActionPreference = 'Continue'
+        & $exe @argsList 2>&1 | ForEach-Object { $_.ToString() } | Tee-Object -FilePath $logFile
+        $code = $LASTEXITCODE
+    } else {
+        & $exe @argsList
+        $code = $LASTEXITCODE
+    }
 } finally {
     foreach ($k in $names) { [Environment]::SetEnvironmentVariable($k, $saved[$k], 'Process') }
 }
