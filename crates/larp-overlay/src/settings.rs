@@ -143,13 +143,43 @@ pub enum Target {
     Scrollbar(f32),
 }
 
+/// Optional per-frame animation state and live header badge supplied by the
+/// GPU compositor so opening/closing, tab glides, and hover fades stay smooth.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SettingsMotion<'a> {
+    /// Smoothly interpolated center Y of the active-tab crimson indicator bar,
+    /// in panel design units. `None` snaps directly to the active tab.
+    pub tab_indicator_y: Option<f32>,
+    /// Blend factor (0.0..=1.0) for the hovered row/tab/button fill.
+    pub hover_alpha: f32,
+    /// Optional short hardware badge shown in the header (e.g. `"RDNA 2"`).
+    pub badge: Option<&'a str>,
+}
+
+impl Default for SettingsMotion<'_> {
+    fn default() -> Self {
+        Self { tab_indicator_y: None, hover_alpha: 1.0, badge: None }
+    }
+}
+
 impl SettingsView {
     pub fn draw(&self, theme: &Theme, scale: f32) -> Picture {
         self.draw_with_opacity(theme, scale, 100)
     }
 
     pub fn draw_with_opacity(&self, theme: &Theme, scale: f32, opacity: u32) -> Picture {
-        draw::panel(self, theme, scale, opacity)
+        self.draw_with_motion(theme, scale, opacity, SettingsMotion::default())
+    }
+
+    pub fn draw_with_motion(
+        &self, theme: &Theme, scale: f32, opacity: u32, motion: SettingsMotion<'_>,
+    ) -> Picture {
+        draw::panel(self, theme, scale, opacity, motion)
+    }
+
+    /// Bounding box of category tab `index` in panel design units.
+    pub fn tab_rect(&self, index: usize) -> Option<crate::geometry::Rect> {
+        layout::tabs(self).find(|(i, _)| *i == index).map(|(_, rect)| rect)
     }
 
     /// What is at `at`, in design units from the panel's top left corner.

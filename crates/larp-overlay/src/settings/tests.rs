@@ -1,6 +1,6 @@
 use super::layout::*;
 use super::*;
-use crate::{text::measure, widgets, Rect};
+use crate::{text::measure, widgets, Rect, Rgb};
 
 fn setting(label: &str, control: Control) -> Row {
     Row::Setting(Setting { label: label.into(), control, changed: false, tag: None })
@@ -56,12 +56,19 @@ fn control(view: &SettingsView, index: usize) -> Rect {
 #[test]
 fn pointer_hits_controls_before_their_rows() {
     let view = page();
-    let mut right = LOGO.right();
+    assert!(LOGO.y >= 12.0 && LOGO.bottom() <= HEADER.bottom() - 12.0);
+    assert!(LOGO.right() < CLOSE.x);
+    let mut bottom = HEADER.bottom();
     for (i, rect) in tabs(&view) {
-        assert!(rect.x >= right && rect.right() <= CLOSE.x);
-        assert!(measure(&view.tabs[i], TAB) <= rect.inset(5.0).width);
+        assert!(rect.x >= RAIL.x && rect.right() <= RAIL.right());
+        assert!(rect.y >= bottom && rect.bottom() <= FOOT.y);
+        assert!(measure(&view.tabs[i], TAB) <= rect.width - 24.0);
         assert_eq!(view.target(rect.center()), Some(Target::Tab(i)));
-        right = rect.right();
+        bottom = rect.bottom();
+    }
+    let list = List::new(&view);
+    for group in list.visible_groups() {
+        assert!(group.x >= LIST.x && group.right() <= LIST.right());
     }
     let step = widgets::stepper_parts(control(&view, 1));
     let card = InfoCard::new(&view);
@@ -81,13 +88,44 @@ fn pointer_hits_controls_before_their_rows() {
         (control(&view, 5), Target::Press(5)),
         (control(&view, 6), Target::Row(6)),
         (card.reset.unwrap(), Target::Reset),
-        (List::new(&view).thumb().unwrap(), Target::Scrollbar(0.0)),
+        (list.thumb().unwrap(), Target::Scrollbar(0.0)),
     ] {
         assert!(bounds.height >= 24.0);
         assert_eq!(view.target(bounds.center()), Some(expected));
     }
     assert_eq!(view.target(Point::new(-1.0, LIST.y)), None);
     assert_eq!(view.target(Point::new(LABEL_X, LIST.y + 16.0)), None);
+}
+
+#[test]
+fn redline_header_badge_and_card_groups_stay_within_bounds() {
+    let mut view = page();
+    view.fps = Some(60.0);
+    view.vram = Some(Vram {
+        used: (6.5 * 1_073_741_824.0) as u64,
+        budget: (7.0 * 1_073_741_824.0) as u64,
+        target: Some((7.0 * 1_073_741_824.0) as u64),
+        pools: vec![],
+    });
+    let motion = SettingsMotion {
+        tab_indicator_y: view.tab_rect(1).map(|r| r.center().y),
+        hover_alpha: 0.5,
+        badge: Some("RDNA 2"),
+    };
+    let picture = view.draw_with_motion(&Theme::REDLINE, 1.0, 80, motion);
+    assert_eq!(picture.width, SIZE.width as u32);
+    assert_eq!(picture.height, SIZE.height as u32);
+    // Card group background #161B26 must appear in the list region.
+    let card_rgb = Rgb::hex(0x161b26).0;
+    let alpha = 204u8;
+    let premul_card = card_rgb.map(|v| ((u16::from(v) * u16::from(alpha) + 127) / 255) as u8);
+    assert!(picture.pixels.iter().zip(&picture.alpha).any(|(&p, &a)| a == alpha && p == premul_card));
+    // Compact logo must not spill out of header top/bottom padding.
+    assert!(HEADER.contains(Point::new(LOGO.x, LOGO.y)));
+    assert!(HEADER.contains(Point::new(LOGO.right(), LOGO.bottom())));
+    assert!(CLOSE.x > BADGE_MIN_X + 120.0);
+    assert_eq!(view.tab_rect(0).unwrap().x, view.tab_rect(1).unwrap().x);
+    assert!(view.tab_rect(1).unwrap().y > view.tab_rect(0).unwrap().bottom());
 }
 
 #[test]

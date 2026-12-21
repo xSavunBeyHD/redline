@@ -1,14 +1,23 @@
 use super::layout::*;
-use super::{Control, Row, Setting, SettingsView, Target, SIZE};
+use super::{Control, Row, Setting, SettingsMotion, SettingsView, Target, SIZE};
 use crate::text::{baseline, fit, measure, Face, TextStyle};
 use crate::widgets::{self, ButtonLook, Stepper};
 use crate::{Canvas, Picture, Point, Rect, Rgb, Theme, Vram};
 
-pub(super) fn panel(view: &SettingsView, theme: &Theme, scale: f32, opacity: u32) -> Picture {
+/// Card surface colour: `#161B26` on the Redline obsidian theme, `t.panel` on
+/// other presets so light themes and contrast checks stay balanced.
+fn card_fill(t: &Theme) -> Rgb {
+    if widgets::is_redline(t) { Rgb::hex(0x161b26) } else { t.panel }
+}
+
+pub(super) fn panel(
+    view: &SettingsView, theme: &Theme, scale: f32, opacity: u32, motion: SettingsMotion<'_>,
+) -> Picture {
     let mut canvas = Canvas::panel(SIZE, scale, theme.bg, opacity);
-    header(&mut canvas, theme, view);
+    header(&mut canvas, theme, view, motion.badge);
+    rail(&mut canvas, theme, view, motion);
     lead(&mut canvas, theme, view);
-    list(&mut canvas, theme, view);
+    list(&mut canvas, theme, view, motion.hover_alpha);
     if let Some(memory) = &view.vram {
         vram(&mut canvas, theme, memory);
     }
@@ -31,49 +40,110 @@ fn centred(c: &mut Canvas, rect: Rect, s: &str, style: TextStyle, colour: Rgb) {
     text(c, rect.center().x - measure(&s, style) / 2.0, rect.center().y, &s, style, colour);
 }
 
-fn header(c: &mut Canvas, t: &Theme, view: &SettingsView) {
-    widgets::wordmark(c, t, Point::new(LOGO.x, LOGO.y), LOGO.height);
-    for (i, rect) in tabs(view) {
-        let colour = if i == view.tab {
-            widgets::tab_underline(c, t, rect);
-            t.fg
-        } else if view.hover == Some(Target::Tab(i)) {
-            c.rounded(rect, 6.0, t.hover);
-            t.fg
-        } else {
-            t.muted
-        };
-        centred(c, rect.inset(5.0), &view.tabs[i], TAB, colour);
+fn header_badge_text(view: &SettingsView, arch: Option<&str>) -> Option<String> {
+    let mut parts: Vec<String> = Vec::with_capacity(3);
+    if let Some(arch) = arch.filter(|s| !s.is_empty()) {
+        parts.push(arch.to_owned());
     }
+    if let Some(fps) = view.fps.filter(|v| v.is_finite() && *v >= 0.0) {
+        parts.push(format!("{fps:.0} FPS"));
+    }
+    if let Some(vram) = &view.vram {
+        let gb = vram.used as f64 / 1_073_741_824.0;
+        if gb > 0.0 {
+            parts.push(format!("{gb:.1} GB"));
+        }
+    }
+    (!parts.is_empty()).then(|| parts.join(" · "))
+}
+
+fn header(c: &mut Canvas, t: &Theme, view: &SettingsView, arch: Option<&str>) {
+    c.surface(HEADER, 0.0, t.panel);
+    c.fill(rule(0.0, HEADER.bottom() - 1.0, HEADER.right()), t.line);
+    let mark_w = widgets::wordmark(c, t, Point::new(LOGO.x, LOGO.y), LOGO.height);
+    let mark_right = LOGO.x + mark_w;
+
+    if let Some(badge) = header_badge_text(view, arch) {
+        let style = TextStyle::new(Face::SemiBold, 12.0);
+        let max_w = (CLOSE.x - 14.0 - mark_right.max(BADGE_MIN_X)).max(0.0);
+        let label = fit(&badge, style, (max_w - 22.0).max(0.0));
+        if !label.is_empty() && max_w >= 56.0 {
+            let w = (measure(&label, style) + 20.0).min(max_w);
+            let rect = Rect::new(CLOSE.x - 12.0 - w, (HEADER_H - BADGE_H) / 2.0, w, BADGE_H);
+            c.surface(rect, BADGE_H / 2.0, card_fill(t));
+            c.outline(rect, BADGE_H / 2.0, 1.0, t.line);
+            // Tiny crimson live dot inside the badge.
+            c.circle(Point::new(rect.x + 9.0, rect.center().y), 2.5, Theme::REDLINE_STRIPE);
+            text(c, rect.x + 15.0, rect.center().y, &label, style, t.muted);
+        }
+    }
+
     let hover = view.hover == Some(Target::Close);
     if hover {
         c.rounded(CLOSE, 7.0, t.surface);
     }
-    let style = TextStyle::new(Face::SemiBold, 15.0);
+    let style = TextStyle::new(Face::SemiBold, 14.5);
     let y = CLOSE.center().y;
     let x = CLOSE.x + 10.0;
     let width = text(c, x, y, &super::labels().close, style, if hover { t.fg } else { t.muted });
     widgets::key_cap(c, t, Point::new(x + width + 8.0, y), "Esc");
 }
 
-fn lead(c: &mut Canvas, t: &Theme, view: &SettingsView) {
-    for y in [LEAD.y, LEAD.bottom() - 1.0] {
-        c.fill(rule(LEAD.x, y, LEAD.right()), t.line);
+fn rail(c: &mut Canvas, t: &Theme, view: &SettingsView, motion: SettingsMotion<'_>) {
+    c.surface(RAIL, 0.0, t.panel.mix(t.bg, 0.35));
+    c.fill(Rect::new(RAIL.right() - 1.0, RAIL.y, 1.0, RAIL.height), t.line);
+    let hover_alpha = motion.hover_alpha.clamp(0.0, 1.0);
+    let mut active_center = None;
+    for (i, rect) in tabs(view) {
+        let active = i == view.tab;
+        let hovered = view.hover == Some(Target::Tab(i));
+        let colour = if active {
+            widgets::tab_rail_pill(c, t, rect);
+            active_center = Some(rect.center().y);
+            t.fg
+        } else if hovered {
+            let fill = t.panel.mix(t.bg, 0.35).mix(t.hover, hover_alpha);
+            c.rounded(rect, 7.0, fill);
+            t.fg
+        } else {
+            t.muted
+        };
+        let label = fit(&view.tabs[i], TAB, rect.width - 24.0);
+        text(c, rect.x + 14.0, rect.center().y, &label, TAB, colour);
     }
+    if let Some(target_y) = motion.tab_indicator_y.or(active_center) {
+        let bar_h = 20.0;
+        let y = (target_y - bar_h / 2.0).clamp(RAIL.y + 8.0, RAIL.bottom() - bar_h - 8.0);
+        let bar = Rect::new(10.0, y, 3.0, bar_h);
+        c.rounded(bar, 1.5, Theme::REDLINE_STRIPE);
+    }
+}
+
+fn lead(c: &mut Canvas, t: &Theme, view: &SettingsView) {
     let middle = LEAD.center().y;
     let mut width = LEAD.width;
+    let mut right_limit = LEAD.right();
     if let Some(fps) = view.fps.filter(|v| v.is_finite() && *v >= 0.0) {
-        let unit = TextStyle::new(Face::ItalicBold, 14.0);
-        let number = TextStyle::new(Face::ItalicBlack, 32.0);
+        let unit = TextStyle::new(Face::ItalicBold, 13.0);
+        let number = TextStyle::new(Face::ItalicBlack, 28.0);
         let y = baseline(middle, number);
         let unit_x = LEAD.right() - measure("FPS", unit);
         let digits = format!("{fps:.0}");
-        let x = unit_x - 6.0 - measure(&digits, number);
+        let x = unit_x - 5.0 - measure(&digits, number);
         c.text(Point::new(x, y), &digits, number, t.fg);
         c.text(Point::new(unit_x, y), "FPS", unit, t.muted);
-        width = x - EDGE - 16.0;
+        right_limit = x - 16.0;
+        width = right_limit - LEAD.x;
     }
     if let Some(limit) = &view.limiter {
+        let banner = Rect::new(LEAD.x, LEAD.y, LEAD.width, LEAD.height);
+        c.surface(banner, 9.0, card_fill(t));
+        c.outline(banner, 9.0, 1.0, if limit.urgent { t.warn } else { t.line });
+        if limit.urgent {
+            c.clipped(Rect::new(banner.x, banner.y, 3.0, banner.height), |c| {
+                c.rounded(banner, 9.0, t.warn);
+            });
+        }
         let mut detail = String::new();
         for s in [&limit.figure, &limit.tip].into_iter().flatten().filter(|s| !s.is_empty()) {
             if !detail.is_empty() {
@@ -84,37 +154,57 @@ fn lead(c: &mut Canvas, t: &Theme, view: &SettingsView) {
                 detail.push('.');
             }
         }
-        let y = if detail.is_empty() { middle } else { middle - 9.5 };
+        let text_x = LEAD.x + 14.0;
+        let max_w = (right_limit - text_x - 8.0).max(0.0);
+        let y = if detail.is_empty() { middle } else { middle - 9.0 };
         let colour = if limit.urgent { t.warn } else { t.fg };
-        text(c, EDGE, y, &fit(&limit.headline, TITLE, width), TITLE, colour);
-        text(c, EDGE, middle + 11.5, &fit(&detail, NOTE, width), NOTE, t.muted);
+        text(c, text_x, y, &fit(&limit.headline, TITLE, max_w), TITLE, colour);
+        if !detail.is_empty() {
+            text(c, text_x, middle + 10.5, &fit(&detail, NOTE, max_w), NOTE, t.muted);
+        }
+    } else if let Some(tab_name) = view.tabs.get(view.tab) {
+        let title = TextStyle::new(Face::Heading, 22.0);
+        text(c, LEAD.x + 2.0, middle, &fit(tab_name, title, width), title, t.fg);
+        c.fill(rule(LEAD.x, LEAD.bottom() - 1.0, LEAD.right()), t.line);
     }
 }
 
-fn list(c: &mut Canvas, t: &Theme, view: &SettingsView) {
+fn list(c: &mut Canvas, t: &Theme, view: &SettingsView, hover_alpha: f32) {
     let list = List::new(view);
+    let fill = card_fill(t);
     c.clipped(LIST, |c| {
+        for group_rect in list.visible_groups() {
+            c.surface(group_rect, 10.0, fill);
+            c.outline(group_rect, 10.0, 1.0, t.line);
+        }
         for (i, rect, line) in list.visible_rows() {
             match &view.rows[i] {
                 Row::Heading { title, major, .. } => {
-                    let style = if *major { TITLE } else { TextStyle::new(Face::Bold, 15.0) };
-                    // Wait until the heading clears the footer, including descenders.
+                    let style = if *major {
+                        TextStyle::new(Face::Bold, 14.5)
+                    } else {
+                        TextStyle::new(Face::Bold, 13.5)
+                    };
                     let y = rect.y + line.title_middle;
                     if y + NOTE_HEIGHT / 2.0 > LIST.bottom() {
                         break;
                     }
                     let right = rect.right() - (LABEL_X - rect.x);
-                    if *major {
-                        c.fill(rule(LABEL_X, rect.y, right), t.line);
-                    }
-                    text(c, LABEL_X, y, &fit(title, style, right - LABEL_X), style, t.fg);
+                    let heading_colour = if *major { t.fg } else { t.muted };
+                    text(c, LABEL_X, y, &fit(title, style, right - LABEL_X), style, heading_colour);
                     let mut y = rect.y + line.note_top;
                     for note in &line.notes {
                         text(c, LABEL_X, y + NOTE_HEIGHT / 2.0, note, NOTE, t.muted);
                         y += NOTE_HEIGHT;
                     }
+                    c.fill(rule(rect.x + 12.0, rect.bottom() - 1.0, rect.right() - 12.0), t.line.mix(fill, 0.35));
                 }
-                Row::Setting(setting) => row(c, t, view, i, rect, setting),
+                Row::Setting(setting) => {
+                    row(c, t, view, i, rect, setting, fill, hover_alpha);
+                    if !line.is_last_in_group {
+                        c.fill(rule(rect.x + 14.0, rect.bottom() - 1.0, rect.right() - 14.0), t.line.mix(fill, 0.55));
+                    }
+                }
             }
         }
     });
@@ -124,10 +214,17 @@ fn list(c: &mut Canvas, t: &Theme, view: &SettingsView) {
     }
 }
 
-fn row(c: &mut Canvas, t: &Theme, view: &SettingsView, i: usize, rect: Rect, setting: &Setting) {
+fn row(
+    c: &mut Canvas, t: &Theme, view: &SettingsView, i: usize, rect: Rect,
+    setting: &Setting, card_bg: Rgb, hover_alpha: f32,
+) {
     let selected = view.selected == i;
+    let inner_row = Rect::new(rect.x + 6.0, rect.y + 3.0, rect.width - 12.0, rect.height - 6.0);
     if selected {
-        c.surface(rect, 8.0, t.surface);
+        c.rounded(inner_row, 7.0, t.surface);
+        c.rounded(Rect::new(inner_row.x + 2.0, inner_row.y + 8.0, 2.5, inner_row.height - 16.0), 1.25, Theme::REDLINE_STRIPE);
+    } else if matches!(view.hover, Some(Target::Row(n)) if n == i) {
+        c.rounded(inner_row, 7.0, card_bg.mix(t.hover, hover_alpha.clamp(0.0, 1.0) * 0.55));
     }
     let y = rect.center().y;
     let control = control_rect(&setting.control, y);
@@ -182,7 +279,7 @@ fn row(c: &mut Canvas, t: &Theme, view: &SettingsView, i: usize, rect: Rect, set
 }
 
 fn card(c: &mut Canvas, t: &Theme, rect: Rect) {
-    c.surface(rect, 10.0, t.panel);
+    c.surface(rect, 10.0, card_fill(t));
     c.outline(rect, 10.0, 1.0, t.line);
 }
 
@@ -196,9 +293,10 @@ fn vram(c: &mut Canvas, t: &Theme, memory: &Vram) {
     let suffix = if limit == 0 { " GB".into() } else { crate::lang::pick(format!(" of {:.1} GB", gb(limit)), || format!(" / {:.1} GB", gb(limit))) };
     let x = BAR.right() - measure(&suffix, BODY);
     let used = format!("{:.1}", gb(memory.used));
-    text(c, x - measure(&used, bold), y, &used, bold, t.fg);
+    let used_colour = widgets::vram_heat_colour(t, memory);
+    text(c, x - measure(&used, bold), y, &used, bold, if used_colour == t.ok { t.fg } else { used_colour });
     text(c, x, y, &suffix, BODY, t.muted);
-    widgets::vram_bar(c, t, BAR, memory);
+    widgets::vram_bar_heat(c, t, BAR, memory);
 }
 
 fn info(c: &mut Canvas, t: &Theme, view: &SettingsView) {
@@ -237,21 +335,31 @@ fn info(c: &mut Canvas, t: &Theme, view: &SettingsView) {
 fn footer(c: &mut Canvas, t: &Theme, view: &SettingsView) {
     c.surface(FOOT, 0.0, t.panel);
     c.fill(rule(FOOT.x, FOOT.y, FOOT.right()), t.line);
-    let style = TextStyle::new(Face::SemiBold, 14.0);
+    let style = TextStyle::new(Face::SemiBold, 13.0);
     let y = FOOT.center().y;
-    let version = fit(&format!("REDLINE {}", view.version), style, 240.0);
-    let left = EDGE + text(c, EDGE, y, &version, style, t.muted) + 22.0;
+    let version = fit(&format!("REDLINE {}", view.version), style, 220.0);
+    let left = EDGE + text(c, EDGE, y, &version, style, t.muted) + 18.0;
     let mut x = FOOT.right() - EDGE;
-    for hint in view.hints.iter().rev() {
-        let start = x - widgets::key_hint_width(hint);
+    // Signature concise shortcut strip at bottom-right.
+    let shortcuts = [("F11", "FG"), ("F9", "Perf"), ("F10", "Menü")];
+    let sep = "·";
+    let sep_w = measure(sep, style);
+    for (idx, (key, action)) in shortcuts.iter().enumerate() {
+        let hint = crate::KeyHint { keys: vec![(*key).to_owned()], action: (*action).to_owned() };
+        let w = widgets::key_hint_width(&hint);
+        let start = x - w;
         if start < left {
             break;
         }
-        widgets::key_hint(c, t, Point::new(start, y), hint);
-        x = start - 15.0;
+        widgets::key_hint(c, t, Point::new(start, y), &hint);
+        x = start - 8.0;
+        if idx + 1 < shortcuts.len() && x - sep_w >= left {
+            text(c, x - sep_w, y, sep, style, t.subtle);
+            x -= sep_w + 8.0;
+        }
     }
     if let Some(status) = &view.status {
-        let s = fit(&status.text, style, (x - left - 7.0).max(0.0));
+        let s = fit(&status.text, style, (x - left - 10.0).max(0.0));
         text(c, left, y, &s, style, if status.problem { t.danger } else { t.fg });
     }
 }

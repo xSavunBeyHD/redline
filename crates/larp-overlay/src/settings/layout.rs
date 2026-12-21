@@ -5,58 +5,76 @@ use super::{Control, Info, Row, Setting, SettingsView, Target, SIZE};
 use crate::text::{fit, measure, wrap, Face, TextStyle};
 use crate::{widgets, Point, Rect};
 
-pub(super) const EDGE: f32 = 26.0;
+pub(super) const HEADER_H: f32 = 54.0;
+pub(super) const RAIL_W: f32 = 148.0;
+pub(super) const EDGE: f32 = 16.0;
 pub(super) const PANEL: Rect = Rect::new(0.0, 0.0, SIZE.width, SIZE.height);
-pub(super) const LEAD: Rect = Rect::new(EDGE, 58.0, SIZE.width - EDGE * 2.0, 56.0);
-const FOOT_HEIGHT: f32 = 52.0;
+const FOOT_HEIGHT: f32 = 48.0;
 pub(super) const FOOT: Rect = Rect::new(0.0, SIZE.height - FOOT_HEIGHT, SIZE.width, FOOT_HEIGHT);
-const MARK: f32 = 28.0;
-pub(super) const LOGO: Rect = Rect::new(EDGE, (LEAD.y - MARK) / 2.0, MARK, MARK);
-pub(super) const BRAND_WIDTH: f32 = 114.0;
+pub(super) const HEADER: Rect = Rect::new(0.0, 0.0, SIZE.width, HEADER_H);
+pub(super) const RAIL: Rect = Rect::new(0.0, HEADER_H, RAIL_W, FOOT.y - HEADER_H);
+pub(super) const LEAD: Rect =
+    Rect::new(RAIL_W + EDGE, HEADER_H + 8.0, SIZE.width - RAIL_W - EDGE * 2.0, 52.0);
+const MARK: f32 = 22.0;
+pub(super) const LOGO: Rect = Rect::new(20.0, (HEADER_H - MARK) / 2.0, MARK, MARK);
 const CLOSE_WIDTH: f32 = 102.0;
-const TAB_HEIGHT: f32 = 36.0;
+const CLOSE_HEIGHT: f32 = 34.0;
 pub(super) const CLOSE: Rect =
-    Rect::new(SIZE.width - 16.0 - CLOSE_WIDTH, (LEAD.y - TAB_HEIGHT) / 2.0, CLOSE_WIDTH, TAB_HEIGHT);
-pub(super) const TAB: TextStyle = TextStyle::new(Face::ItalicBold, 18.0);
-pub(super) const TITLE: TextStyle = TextStyle::new(Face::Heading, 18.0);
-pub(super) const NOTE: TextStyle = TextStyle::new(Face::Regular, 14.0);
-pub(super) const VALUE: TextStyle = TextStyle::new(Face::SemiBold, 15.5);
-pub(super) const BODY: TextStyle = TextStyle::new(Face::Regular, 14.5);
+    Rect::new(SIZE.width - 18.0 - CLOSE_WIDTH, (HEADER_H - CLOSE_HEIGHT) / 2.0, CLOSE_WIDTH, CLOSE_HEIGHT);
+pub(super) const BADGE_MIN_X: f32 = 190.0;
+pub(super) const BADGE_H: f32 = 24.0;
+pub(super) const TAB: TextStyle = TextStyle::new(Face::SemiBold, 14.0);
+pub(super) const TITLE: TextStyle = TextStyle::new(Face::Heading, 17.5);
+pub(super) const NOTE: TextStyle = TextStyle::new(Face::Regular, 13.5);
+pub(super) const VALUE: TextStyle = TextStyle::new(Face::SemiBold, 15.0);
+pub(super) const BODY: TextStyle = TextStyle::new(Face::Regular, 14.0);
+
+const RAIL_TAB_X: f32 = 10.0;
+const RAIL_TAB_W: f32 = RAIL_W - RAIL_TAB_X * 2.0;
+const RAIL_TAB_H: f32 = 38.0;
+const RAIL_TAB_GAP: f32 = 4.0;
+const RAIL_TAB_TOP: f32 = HEADER_H + 16.0;
 
 pub(super) fn tabs(view: &SettingsView) -> impl Iterator<Item = (usize, Rect)> + '_ {
-    const GAP: f32 = 2.0;
-    let mut x = LOGO.x + BRAND_WIDTH + 14.0;
-    view.tabs.iter().enumerate().map(move |(i, name)| {
-        let available = (CLOSE.x - x) / (view.tabs.len() - i) as f32 - GAP;
-        let width = (measure(name, TAB) + 28.0).min(available.max(0.0));
-        let rect = Rect::new(x, CLOSE.y, width, CLOSE.height);
-        x = rect.right() + GAP;
-        (i, rect)
+    view.tabs.iter().enumerate().map(move |(i, _)| {
+        let y = RAIL_TAB_TOP + i as f32 * (RAIL_TAB_H + RAIL_TAB_GAP);
+        (i, Rect::new(RAIL_TAB_X, y, RAIL_TAB_W, RAIL_TAB_H))
     })
 }
 
-const CARD_WIDTH: f32 = 296.0;
+const CARD_WIDTH: f32 = 266.0;
 const SIDE: f32 = SIZE.width - EDGE - CARD_WIDTH;
-const TOP: f32 = LEAD.y + LEAD.height;
-pub(super) const VRAM: Rect = Rect::new(SIDE, TOP + 14.0, CARD_WIDTH, 68.0);
-pub(super) const INSET: f32 = 18.0;
+const TOP: f32 = LEAD.y + LEAD.height + 10.0;
+pub(super) const VRAM: Rect = Rect::new(SIDE, TOP + 2.0, CARD_WIDTH, 70.0);
+pub(super) const INSET: f32 = 15.0;
 pub(super) const INNER: f32 = CARD_WIDTH - 2.0 * INSET;
-pub(super) const BAR: Rect = Rect::new(SIDE + INSET, VRAM.y + 43.0, INNER, 8.0);
-const LIST_X: f32 = 12.0;
-pub(super) const LIST: Rect = Rect::new(LIST_X, TOP, SIDE - 22.0 - LIST_X, FOOT.y - TOP);
-const ROW_WIDTH: f32 = LIST.width - 8.0;
-const RIGHT: f32 = LIST.x + ROW_WIDTH - 8.0;
-const VALUE_RIGHT: f32 = RIGHT - 6.0;
-const VALUE_GAP: f32 = 13.0;
-const ROW_HEIGHT: f32 = 44.0;
+pub(super) const BAR: Rect = Rect::new(SIDE + INSET, VRAM.y + 44.0, INNER, 8.0);
+const LIST_X: f32 = RAIL_W + EDGE;
+pub(super) const LIST: Rect = Rect::new(LIST_X, TOP, SIDE - 14.0 - LIST_X, FOOT.y - TOP);
+const ROW_WIDTH: f32 = LIST.width - 14.0;
+const CARD_PAD_X: f32 = 12.0;
+const RIGHT: f32 = LIST.x + ROW_WIDTH - CARD_PAD_X;
+const VALUE_RIGHT: f32 = RIGHT - 4.0;
+const VALUE_GAP: f32 = 11.0;
+const ROW_HEIGHT: f32 = 43.0;
 const BUTTON_HEIGHT: f32 = 34.0;
-const CONTROL_WIDTH: f32 = 232.0;
-pub(super) const LABEL_X: f32 = EDGE;
-pub(super) const NOTE_HEIGHT: f32 = 20.0;
-pub(super) const TRACK: Rect = Rect::new(LIST.x + ROW_WIDTH, LIST.y, 12.0, LIST.height);
+const CONTROL_WIDTH: f32 = 200.0;
+pub(super) const LABEL_X: f32 = LIST.x + CARD_PAD_X;
+pub(super) const NOTE_HEIGHT: f32 = 19.5;
+pub(super) const TRACK: Rect = Rect::new(LIST.x + ROW_WIDTH + 2.0, LIST.y + 4.0, 12.0, LIST.height - 8.0);
+const CARD_BOTTOM_PAD: f32 = 6.0;
+const CARD_GAP: f32 = 12.0;
+
+pub(super) struct CardGroup {
+    pub end: usize,
+    /// Top Y in list content coordinates (relative to `LIST.y - scroll`).
+    pub top: f32,
+    pub bottom: f32,
+}
 
 pub(super) struct List {
     rows: Vec<Line>,
+    pub groups: Vec<CardGroup>,
     pub most: f32,
     pub scroll: f32,
 }
@@ -67,42 +85,74 @@ pub(super) struct Line {
     pub notes: Vec<String>,
     pub title_middle: f32,
     pub note_top: f32,
+    pub is_last_in_group: bool,
 }
 
 impl List {
     pub fn new(view: &SettingsView) -> Self {
-        let mut top = 12.0;
+        let mut top = 4.0;
         let mut rows = Vec::with_capacity(view.rows.len());
+        let mut groups: Vec<CardGroup> = Vec::new();
         let mut reveal_from = 0;
         for (index, row) in view.rows.iter().enumerate() {
-            // A section heading and its first group can be consecutive.
             if index > 0 && matches!(view.rows[index - 1], Row::Setting(_)) {
                 reveal_from = index;
+            }
+            let starts_card = match row {
+                Row::Heading { .. } => true,
+                Row::Setting(_) => groups.is_empty(),
+            };
+            if starts_card {
+                if let Some(prev) = groups.last_mut() {
+                    prev.bottom = top + CARD_BOTTOM_PAD;
+                    top = prev.bottom + CARD_GAP;
+                }
+                groups.push(CardGroup { end: index + 1, top, bottom: top });
+                if matches!(row, Row::Setting(_)) {
+                    top += 4.0;
+                }
+            } else if let Some(cur) = groups.last_mut() {
+                cur.end = index + 1;
             }
             let mut notes = Vec::new();
             let (mut title_middle, mut note_top) = (0.0, 0.0);
             let height = match row {
                 Row::Setting(_) => ROW_HEIGHT,
                 Row::Heading { major, note, .. } => {
-                    let gap = if *major { 24.0 } else if index == 0 { 2.0 } else { 16.0 };
-                    top += gap;
-                    let (offset, title_height, after) = if *major { (19.0, 24.0, 2.0) } else { (0.0, 20.0, 4.0) };
+                    let (offset, title_height, after) = if *major { (10.0, 22.0, 4.0) } else { (8.0, 20.0, 4.0) };
                     title_middle = offset + title_height / 2.0;
                     note_top = offset + title_height + after;
-                    let mut height = note_top;
+                    let mut height = note_top + 2.0;
                     if let Some(note) = note {
-                        notes = wrap(note, NOTE, 552.0, 8);
-                        height += notes.len() as f32 * NOTE_HEIGHT + 8.0;
+                        notes = wrap(note, NOTE, ROW_WIDTH - CARD_PAD_X * 2.0, 8);
+                        height += notes.len() as f32 * NOTE_HEIGHT + 4.0;
                     }
                     height
                 }
             };
             let rect = Rect::new(LIST.x, top, ROW_WIDTH, height);
-            rows.push(Line { rect, reveal_from, notes, title_middle, note_top });
+            rows.push(Line {
+                rect, reveal_from, notes, title_middle, note_top, is_last_in_group: false,
+            });
             top = rect.bottom();
         }
-        let most = (top + 16.0 - LIST.height).max(0.0);
-        Self { rows, most, scroll: view.scroll.clamp(0.0, most) }
+        if let Some(last) = groups.last_mut() {
+            last.bottom = top + CARD_BOTTOM_PAD;
+            top = last.bottom;
+        }
+        for group in &groups {
+            if let Some(line) = rows.get_mut(group.end.saturating_sub(1)) {
+                line.is_last_in_group = true;
+            }
+        }
+        let most = (top + 12.0 - LIST.height).max(0.0);
+        Self { rows, groups, most, scroll: view.scroll.clamp(0.0, most) }
+    }
+
+    pub fn visible_groups(&self) -> impl Iterator<Item = Rect> + '_ {
+        self.groups.iter()
+            .filter(|g| g.bottom > self.scroll && g.top < self.scroll + LIST.height)
+            .map(|g| Rect::new(LIST.x, LIST.y + g.top - self.scroll, ROW_WIDTH, g.bottom - g.top))
     }
 
     pub fn visible_rows(&self) -> impl Iterator<Item = (usize, Rect, &Line)> {
@@ -145,7 +195,7 @@ pub(super) fn control_rect(control: &Control, middle: f32) -> Rect {
     match control {
         Control::Switch(_) => place(VALUE_RIGHT, 46.0, 26.0),
         // Reserve the widest readout so the track stays put during a drag.
-        Control::Slider { .. } => place(VALUE_RIGHT - measure("4000 nits", VALUE).ceil() - VALUE_GAP, 164.0, 24.0),
+        Control::Slider { .. } => place(VALUE_RIGHT - measure("4000 nits", VALUE).ceil() - VALUE_GAP, 148.0, 24.0),
         Control::Key { text, .. } => {
             place(RIGHT, (measure(text, VALUE) + 24.0).clamp(120.0, CONTROL_WIDTH), BUTTON_HEIGHT)
         }
@@ -200,7 +250,7 @@ pub(super) fn target(view: &SettingsView, at: Point) -> Option<Target> {
     if CLOSE.contains(at) {
         return Some(Target::Close);
     }
-    if at.y < LEAD.y {
+    if RAIL.contains(at) {
         return tabs(view).find(|(_, rect)| rect.contains(at)).map(|(i, _)| Target::Tab(i));
     }
     if at.x >= SIDE && view.info.reset && InfoCard::new(view).reset.is_some_and(|r| r.contains(at)) {

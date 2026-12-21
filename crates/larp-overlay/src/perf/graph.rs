@@ -12,14 +12,22 @@ const AXIS: f32 = 40.0;
 /// while genuine spikes still surface above the threshold.
 const BUCKET_PX: f32 = 4.5;
 
+fn trace_color(t: &Theme) -> Rgb {
+    if crate::widgets::is_redline(t) { Theme::REDLINE_STRIPE } else { t.accent }
+}
+
 fn spike_color(t: &Theme) -> Rgb {
+    if crate::widgets::is_redline(t) {
+        return t.warn;
+    }
     // Similar brightness can still mean distinct hues. Compare RGB distance
     // so Vice's pink and red give way to amber, even with palette overrides.
+    let trace = trace_color(t);
     let distinct = |a: Rgb, b: Rgb| {
         a.0.into_iter().zip(b.0)
             .map(|(a, b)| i32::from(a.abs_diff(b)).pow(2)).sum::<i32>() >= 64 * 64
     };
-    [t.danger, t.warn].into_iter().find(|&c| distinct(c, t.accent) && distinct(c, t.panel)).unwrap_or(t.fg)
+    [t.danger, t.warn].into_iter().find(|&c| distinct(c, trace) && distinct(c, t.panel)).unwrap_or(t.fg)
 }
 
 fn trace(frames: &[f32], width: f32) -> (Vec<f32>, f32) {
@@ -145,8 +153,10 @@ pub(super) fn draw(c: &mut Canvas, t: &Theme, r: Rect, view: &PerfView) {
         let mut fill = points.clone();
         fill.push(Point::new(plot.right() - inset, plot.bottom()));
         fill.push(Point::new(plot.x + inset, plot.bottom()));
-        c.polygon(&fill, t.panel.mix(t.accent, 0.2));
-        c.line(&points, 1.8, t.accent);
+        let line_color = trace_color(t);
+        let fill_mix = if crate::widgets::is_redline(t) { 0.22 } else { 0.2 };
+        c.polygon(&fill, t.panel.mix(line_color, fill_mix));
+        c.line(&points, 1.8, line_color);
 
         let color = spike_color(t);
         let base = y(threshold);
@@ -170,9 +180,9 @@ mod tests {
 
     #[test]
     fn spikes_contrast_with_preset_and_custom_accents() {
-        for preset in ["ember", "obsidian", "paper", "vice", "ocean", "leonida", "zinc", "chalk", "ink"] {
+        for preset in ["redline", "ember", "obsidian", "paper", "vice", "ocean", "leonida", "zinc", "chalk", "ink"] {
             let t = Theme::parse(preset);
-            let expected = if matches!(preset, "vice" | "ink") { t.warn } else { t.danger };
+            let expected = if matches!(preset, "redline" | "vice" | "ink") { t.warn } else { t.danger };
             assert_eq!(spike_color(&t), expected, "{preset}");
         }
         let custom = Theme::parse("ocean;danger=#18e0cf;warn=#18e0d0");

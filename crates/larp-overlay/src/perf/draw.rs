@@ -12,11 +12,11 @@ impl Layout<'_> {
             match block {
                 Block::Header(version) => {
                     widgets::logo(&mut canvas, t, Point::new(r.x, r.y), ROW);
-                    let brand = TextStyle::new(Face::ItalicBlack, 15.0);
-                    let end = left(&mut canvas, r.x + ROW + 7.0, y, "REDLINE", brand, t.fg);
+                    let brand = TextStyle::new(Face::ItalicBlack, 13.5);
+                    let end = left(&mut canvas, r.x + ROW + 6.0, y, "REDLINE", brand, t.fg);
                     // Minimal crimson rev-line tick right after the wordmark.
-                    canvas.fill(Rect::new(end + 6.0, y - 1.0, 12.0, 2.0), Theme::REDLINE_STRIPE);
-                    let version = fit(version, VALUE, (r.right() - end - 24.0).max(0.0));
+                    canvas.fill(Rect::new(end + 5.0, y - 0.75, 10.0, 1.5), Theme::REDLINE_STRIPE);
+                    let version = fit(version, VALUE, (r.right() - end - 20.0).max(0.0));
                     right(&mut canvas, r.right(), y, &version, VALUE, t.muted);
                 }
                 Block::Rate { displayed, real } => rate(&mut canvas, t, r, displayed, real),
@@ -54,8 +54,16 @@ impl Layout<'_> {
                 Block::Divider => canvas.fill(r, t.line),
             }
         }
-        canvas.outline(Rect::new(0.0, 0.0, self.size.width, self.size.height), 10.0, 1.0, t.line);
-        canvas.fill(Rect::new(16.0, 0.0, self.size.width - 32.0, 2.0), Theme::REDLINE_STRIPE);
+        let bounds = Rect::new(0.0, 0.0, self.size.width, self.size.height);
+        canvas.outline(bounds, 10.0, 1.0, t.line);
+        if widgets::is_redline(t) {
+            // Signature 3 px racing-red left rail clipped to rounded corners.
+            canvas.clipped(Rect::new(0.0, 0.0, 3.0, self.size.height), |c| {
+                c.rounded(bounds, 10.0, Theme::REDLINE_STRIPE);
+            });
+        } else {
+            canvas.fill(Rect::new(16.0, 0.0, self.size.width - 32.0, 2.0), Theme::REDLINE_STRIPE);
+        }
         canvas.finish(10.0)
     }
 }
@@ -158,7 +166,7 @@ fn memory(c: &mut Canvas, t: &Theme, r: Rect, vram: &Vram) {
     right(c, end, y, &format!("{:.1}", gb(vram.used)), VALUE, colour);
 
     let bar = Rect::new(r.x, r.y + ROW + 6.0, r.width, 8.0);
-    widgets::vram_bar(c, t, bar, vram);
+    widgets::vram_bar_heat(c, t, bar, vram);
     let mut index = 0;
     let mut y = bar.bottom() + 8.0 + ROW / 2.0;
     for row in pool_rows(&vram.pools, r.width) {

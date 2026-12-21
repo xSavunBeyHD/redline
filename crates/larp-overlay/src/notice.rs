@@ -15,6 +15,8 @@ pub enum Notice {
     Limiter(Limiter),
     /// Work before or during play, with a bar while its length is known.
     Progress { headline: String, detail: Option<String>, done: Option<(u64, u64)>, warning: Option<String> },
+    /// Brief startup corner pill, e.g. active Redline flags.
+    Toast { text: String },
 }
 
 impl Notice {
@@ -35,6 +37,11 @@ impl Notice {
         canvas.outline(Rect::new(0.0, 0.0, width, height), 10.0, 1.0, theme.line);
         if matches!(self, Self::Warning { .. }) {
             warning_icon(&mut canvas, theme, height);
+        }
+        if matches!(self, Self::Toast { .. }) {
+            canvas.clipped(Rect::new(0.0, 0.0, 3.0, height), |c| {
+                c.rounded(Rect::new(0.0, 0.0, width, height), 10.0, Theme::REDLINE_STRIPE);
+            });
         }
         for line in layout.lines {
             let colour = match line.tone {
@@ -61,6 +68,7 @@ impl Notice {
             Self::Progress { headline, detail, done, warning } => {
                 progress(headline, detail.as_deref(), *done, warning.as_deref())
             }
+            Self::Toast { text } => toast(text, most),
         }
     }
 }
@@ -213,6 +221,20 @@ fn progress(headline: &str, detail: Option<&str>, done: Option<(u64, u64)>, warn
         paragraph(&mut layout, warning, Tone::Warning, &mut y);
     }
     layout.size = Size::new(400.0, y + 16.0);
+    layout
+}
+
+fn toast(content: &str, most: f32) -> Layout<'static> {
+    const STYLE: TextStyle = TextStyle::new(Face::SemiBold, 13.0);
+    const PAD_L: f32 = 15.0;
+    const PAD_R: f32 = 14.0;
+    const HEIGHT: f32 = 34.0;
+    let mut layout = Layout::default();
+    let max_text = (most - PAD_L - PAD_R).max(40.0);
+    let fitted = text::fit(content, STYLE, max_text);
+    let w = (text::measure(&fitted, STYLE) + PAD_L + PAD_R).min(most.max(60.0));
+    layout.line(PAD_L, HEIGHT / 2.0, fitted, STYLE, Tone::Normal);
+    layout.size = Size::new(w, HEIGHT);
     layout
 }
 

@@ -49,23 +49,34 @@ pub fn logo(canvas: &mut Canvas, theme: &Theme, at: Point, size: f32) {
 }
 
 /// The Redline icon plus geometric `REDLINE` wordmark and a thin crimson rev
-/// underline; returns the total width consumed.
+/// underline; returns the total width consumed. Compact proportions keep the
+/// mark comfortably padded inside thin overlay headers.
 pub fn wordmark(canvas: &mut Canvas, theme: &Theme, at: Point, height: f32) -> f32 {
+    if !height.is_finite() || height <= 0.0 {
+        return 0.0;
+    }
     logo(canvas, theme, at, height);
-    let style = TextStyle::new(Face::ItalicBlack, (height * 0.62).max(12.0));
+    let style = TextStyle::new(Face::ItalicBlack, (height * 0.58).max(11.5));
     let label = "REDLINE";
-    let text_x = at.x + height + 8.0;
+    let gap = 7.0;
+    let text_x = at.x + height + gap;
     let y = text::baseline(at.y + height / 2.0 - 1.0, style);
     let w = canvas.text(Point::new(text_x, y), label, style, theme.fg);
-    // Thin geometric crimson speed/rev line under the wordmark.
-    let line_y = at.y + height - 2.0;
-    let line_h = 2.0;
+    // Thin geometric crimson speed/rev line tucked cleanly inside `height`.
+    let line_h = 1.5;
+    let line_y = at.y + height - line_h;
     canvas.fill(Rect::new(text_x, line_y, w * 0.72, line_h), Theme::REDLINE_STRIPE);
     canvas.fill(Rect::new(text_x + w * 0.76, line_y, w * 0.24, line_h), theme.fg);
-    height + 8.0 + w
+    height + gap + w
 }
 
 /// Crisp active-tab indicator for Redline: subtle obsidian highlight pill with
+/// a thin crimson left accent bar (vertical rail layout).
+pub fn tab_rail_pill(canvas: &mut Canvas, theme: &Theme, rect: Rect) {
+    canvas.rounded(rect, 7.0, theme.surface);
+}
+
+/// Crisp active-tab indicator for horizontal tabs: subtle highlight pill with
 /// a sharp crimson underline bar.
 pub fn tab_underline(canvas: &mut Canvas, theme: &Theme, rect: Rect) {
     canvas.rounded(rect, 6.0, theme.surface);
@@ -73,6 +84,13 @@ pub fn tab_underline(canvas: &mut Canvas, theme: &Theme, rect: Rect) {
     let bar_x = rect.center().x - bar_w / 2.0;
     let bar_y = rect.bottom() - 2.5;
     canvas.fill(Rect::new(bar_x, bar_y, bar_w, 2.5), Theme::REDLINE_STRIPE);
+}
+
+/// Whether `theme` is the default Redline palette.
+pub fn is_redline(theme: &Theme) -> bool {
+    theme.bg == Theme::REDLINE.bg
+        && theme.panel == Theme::REDLINE.panel
+        && theme.accent == Theme::REDLINE.accent
 }
 
 const CAP_STYLE: TextStyle = TextStyle::new(Face::SemiBold, 12.0);
@@ -394,6 +412,64 @@ pub fn vram_bar(canvas: &mut Canvas, theme: &Theme, rect: Rect, vram: &Vram) {
     }
 }
 
+/// Smooth green/neutral -> amber -> racing crimson colour ramp based on how
+/// close VRAM usage is to the budget/target limit.
+pub fn vram_heat_colour(theme: &Theme, vram: &Vram) -> Rgb {
+    let limit = vram.target.filter(|&n| n > 0).unwrap_or(vram.budget);
+    if limit == 0 {
+        return theme.ok;
+    }
+    let ratio = (vram.used as f64 / limit as f64).clamp(0.0, 1.5) as f32;
+    let hot = if is_redline(theme) { Theme::REDLINE_STRIPE } else { theme.danger };
+    if ratio < 0.70 {
+        theme.ok
+    } else if ratio < 0.85 {
+        theme.ok.mix(theme.warn, (ratio - 0.70) / 0.15)
+    } else if ratio < 0.95 {
+        theme.warn.mix(hot, (ratio - 0.85) / 0.10)
+    } else {
+        hot
+    }
+}
+
+/// Live VRAM bar tinted smoothly from healthy green through amber to racing
+/// crimson (`#FF3B30`) as usage nears the budget/target limit.
+pub fn vram_bar_heat(canvas: &mut Canvas, theme: &Theme, rect: Rect, vram: &Vram) {
+    if !(rect.width >= MARK_WIDTH && rect.height > 0.0) {
+        return;
+    }
+    let total: u128 = vram.pools.iter().map(|pool| u128::from(pool.bytes)).sum();
+    let limit = vram.target.filter(|&n| n > 0).unwrap_or(vram.budget);
+    let scale = total.max(u128::from(vram.budget.max(vram.used))).max(1);
+    let position = |bytes: u128| rect.x + rect.width * (bytes.min(scale) as f32 / scale as f32);
+    let mark = position(u128::from(limit)).min(rect.right() - MARK_WIDTH);
+    let heat = vram_heat_colour(theme, vram);
+
+    let paint = |canvas: &mut Canvas, left: f32, right: f32, colour| {
+        if right <= left {
+            return;
+        }
+        let span = Rect::new(left, rect.y, right - left, rect.height);
+        canvas.clipped(span, |canvas| canvas.rounded(rect, SEGMENT_RADIUS, colour));
+    };
+    let span = |canvas: &mut Canvas, left: f32, right: f32, colour| {
+        if limit > 0 {
+            paint(canvas, left, right.min(mark - MARK_GAP), colour);
+            paint(canvas, left.max(mark + MARK_WIDTH + MARK_GAP), right, colour);
+        } else {
+            paint(canvas, left, right, colour);
+        }
+    };
+
+    let used = position(u128::from(vram.used));
+    span(canvas, rect.x, used, heat);
+    span(canvas, used, rect.right(), theme.line_strong);
+    if limit > 0 {
+        let marker = Rect::new(mark, rect.y - MARK_EXTRA, MARK_WIDTH, rect.height + 2.0 * MARK_EXTRA);
+        canvas.rounded(marker, MARK_RADIUS, theme.fg);
+    }
+}
+
 /// The colour of segment `index` of `count`, for a legend beside the bar.
 pub fn segment_colour(theme: &Theme, index: usize, count: usize) -> Rgb {
     const SHADES: [f32; 6] = [1.0, 0.78, 0.60, 0.46, 0.35, 0.26];
@@ -470,5 +546,23 @@ mod tests {
         assert_eq!(row[54], theme.bg.0);
         assert_eq!(row[79], theme.warn.0);
         assert_eq!(row[80], theme.line_strong.0);
+    }
+
+    #[test]
+    fn vram_heat_ramp_moves_from_ok_through_warn_to_redline_stripe() {
+        let theme = Theme::REDLINE;
+        let sample = |used| Vram { budget: 1000, target: Some(1000), used, pools: vec![] };
+        assert_eq!(vram_heat_colour(&theme, &sample(500)), theme.ok);
+        assert_eq!(vram_heat_colour(&theme, &sample(690)), theme.ok);
+        let mid = vram_heat_colour(&theme, &sample(850));
+        assert_eq!(mid, theme.warn);
+        assert_eq!(vram_heat_colour(&theme, &sample(950)), Theme::REDLINE_STRIPE);
+        assert_eq!(vram_heat_colour(&theme, &sample(1050)), Theme::REDLINE_STRIPE);
+        let mut canvas = Canvas::new(Size::new(120.0, 20.0), 1.0, theme.panel);
+        vram_bar_heat(&mut canvas, &theme, Rect::new(10.0, 6.0, 100.0, 8.0), &sample(980));
+        let picture = canvas.finish(0.0);
+        let row = &picture.pixels[10 * 120..];
+        assert_eq!(row[30], Theme::REDLINE_STRIPE.0);
+        assert_eq!(row[107], theme.fg.0);
     }
 }
