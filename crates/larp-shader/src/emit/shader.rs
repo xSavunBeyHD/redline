@@ -301,6 +301,9 @@ pub(crate) mod flags {
     pub const WAVE_OPS: u64 = 1 << 19;
     pub const BARYCENTRICS: u64 = 1 << 22;
     pub const INT64: u64 = 1 << 20;
+    /// LowPrecisionPresent and UseNativeLowPrecision: 16-bit types as DXC's
+    /// `-enable-16bit-types` emits them (SM 6.2).
+    pub const NATIVE16: u64 = (1 << 5) | (1 << 23);
     pub const ATOMIC_TYPED64: u64 = 1 << 27;
     pub const ATOMIC_HEAP64: u64 = 1 << 32;
     /// Inline ray queries (`crate::emit::sites`).
@@ -309,6 +312,58 @@ pub(crate) mod flags {
     pub const ROVS: u64 = 1 << 18;
     pub const RESOURCE_HEAP: u64 = 1 << 30;
     pub const SAMPLER_HEAP: u64 = 1 << 31;
+}
+
+static NATIVE16_SUPPORTED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(test)]
+thread_local! {
+    static TEST_F16_ALU: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+pub(crate) fn parse_f16_alu(value: Option<&str>) -> bool {
+    matches!(
+        value.map(|v| v.trim().to_ascii_lowercase()).as_deref(),
+        Some("1" | "on" | "true" | "yes")
+    )
+}
+
+pub(crate) fn f16_alu_for(supported: bool, asked: bool) -> bool {
+    supported && asked
+}
+
+fn f16_alu_asked() -> bool {
+    static ASKED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ASKED.get_or_init(|| parse_f16_alu(std::env::var("LARP_F16_ALU").ok().as_deref()))
+}
+
+/// Records whether the host D3D12 device reports
+/// `D3D12_OPTIONS4.Native16BitShaderOpsSupported`.
+pub fn set_native_16bit_supported(supported: bool) {
+    NATIVE16_SUPPORTED.store(supported, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether SM 6.2 native 16-bit (`half`) narrowing and ALU are active
+/// (`LARP_F16_ALU=1`, default `0`, gated on device 16-bit support).
+pub fn f16_alu_enabled() -> bool {
+    #[cfg(test)]
+    if let Some(over) = TEST_F16_ALU.with(std::cell::Cell::get) {
+        return over;
+    }
+    f16_alu_for(
+        NATIVE16_SUPPORTED.load(std::sync::atomic::Ordering::Relaxed),
+        f16_alu_asked(),
+    )
+}
+
+#[cfg(test)]
+pub(crate) fn set_test_f16_alu(over: Option<bool>) -> Option<bool> {
+    TEST_F16_ALU.with(|c| {
+        let prev = c.get();
+        c.set(over);
+        prev
+    })
 }
 
 pub(crate) struct Types {
@@ -1061,7 +1116,13 @@ impl Shader {
             {
                 self.m.guard_material_work();
             }
-            let used = self.m.usage();
+        }
+        let used = self.m.usage();
+        if used.native16 {
+            self.flags |= flags::NATIVE16;
+            self.m.native16 = true;
+        }
+        if passes != 0 {
             for (flag, used) in [
                 (flags::ROVS, used.rovs),
                 (flags::WAVE_OPS, used.wave_ops),
@@ -1571,6 +1632,9 @@ impl Shader {
         if self.flags & flags::INT64 != 0 {
             features |= 0x8000;
         }
+        if self.flags & flags::NATIVE16 != 0 {
+            features |= 0x4_0000;
+        }
         if self.flags & flags::BARYCENTRICS != 0 {
             features |= 0x2_0000;
         }
@@ -1896,6 +1960,68 @@ mod tests {
         // Depth / depth-GE / depth-LE / coverage / stencil-ref exports reject EARLY_DEPTH.
         for kind in [14u8, 17, 18, 19, 20] {
             assert!(!check(true, false, |_, _| {}, Some(kind)), "kind {kind} must reject EARLY_DEPTH");
+        }
+    }
+
+    #[test]
+    fn f16_alu_defaults_off_and_gates_on_device_support() {
+        for off in [None, Some(""), Some("0"), Some("off"), Some("false"), Some("auto")] {
+            assert!(!super::parse_f16_alu(off), "{off:?}");
+        }
+        for on in [Some("1"), Some("on"), Some("TRUE"), Some(" yes ")] {
+            assert!(super::parse_f16_alu(on), "{on:?}");
+        }
+        assert!(!super::f16_alu_for(true, false));
+        assert!(!super::f16_alu_for(false, true));
+        assert!(super::f16_alu_for(true, true));
+        assert!(!super::f16_alu_for(false, false));
+
+        let prev = super::set_test_f16_alu(Some(true));
+        assert!(super::f16_alu_enabled());
+        super::set_test_f16_alu(Some(false));
+        assert!(!super::f16_alu_enabled());
+        super::set_test_f16_alu(prev);
+    }
+
+    #[test]
+    fn native_half_compute_shader_sets_flags_and_validates_with_dxil_dll() {
+        let mut s = Shader::new(false);
+        s.threads = Some([64, 1, 1]);
+        let b = s.entry;
+        let h_uav = s.root_uav_handle(0);
+        let zero = s.m.i32(0);
+        let undef = s.m.undef(s.t.i32);
+        let four = s.m.i32(4);
+        let mask1 = s.m.i8(1);
+        let raw_t = s.m.named_struct("dx.types.ResRet.i32", vec![s.t.i32; 5]);
+        let loaded = s.op(b, "rawBufferLoad.i32", Attr::ReadOnly, raw_t, 139, &[h_uav, zero, undef, mask1, four]);
+        let bits = s.m.extract(b, loaded, 0);
+        let f = s.m.cast(b, super::super::bitcode::Cast::Bitcast, bits, s.t.f32);
+        let ht = s.m.half();
+        let i16t = s.m.int(16);
+        let h = s.m.cast(b, super::super::bitcode::Cast::FpTrunc, f, ht);
+        let neg_zero = s.m.f16(0x8000);
+        let neg = s.m.bin(b, Bin::Sub, neg_zero, h);
+        let sum = s.m.bin(b, Bin::Add, h, neg);
+        let prod = s.m.bin(b, Bin::Mul, sum, h);
+        let fma = s.op(b, "tertiary.f16", Attr::ReadNone, ht, 46, &[prod, h, h]);
+        let sat = s.op(b, "unary.f16", Attr::ReadNone, ht, 7, &[fma]);
+        let back_i16 = s.m.cast(b, super::super::bitcode::Cast::Bitcast, sat, i16t);
+        let back_i32 = s.m.cast(b, super::super::bitcode::Cast::ZExt, back_i16, s.t.i32);
+        let voidt = s.t.void;
+        s.op(b, "rawBufferStore.i32", Attr::NoUnwind, voidt, 140, &[h_uav, zero, undef, back_i32, undef, undef, undef, mask1, four]);
+        s.m.terminate(b, Term::Ret);
+        let mut dxbc = s.finish();
+
+        // Check SFI0 (SHADER_FEATURE_NATIVE_16BIT_OPS = 0x4_0000).
+        let container = crate::dxbc::Container::parse(&dxbc).expect("parse DXBC");
+        let sfi0 = container.part(crate::dxbc::FourCC::SFI0).expect("SFI0 part");
+        let sfi0_flags = u64::from_le_bytes(sfi0.data[..8].try_into().unwrap());
+        assert_eq!(sfi0_flags & 0x4_0000, 0x4_0000, "SFI0 missing Native16Bit feature bit: {sfi0_flags:#x}");
+
+        if let Some(path) = crate::emit::validator::Validator::default_path() {
+            let mut val = crate::emit::validator::Validator::load(Some(&path)).expect("load dxil.dll");
+            val.validate(&mut dxbc).expect("native half DXIL must validate");
         }
     }
 }
