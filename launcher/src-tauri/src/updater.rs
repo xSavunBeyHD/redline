@@ -16,9 +16,9 @@ use zip::ZipArchive;
 
 use crate::config::Config;
 
-// vodka-rdna: updates come from this fork's own releases only, never from
-// skuza-oss/vodka, whose builds do not run on AMD cards.
-pub const REPO: &str = "VGLALALA/vodka-rdna";
+// Redline: updates come strictly from xSavunBeyHD/redline releases only, never
+// from VGLALALA/vodka-rdna or skuza-oss/vodka.
+pub const REPO: &str = "xSavunBeyHD/redline";
 
 /// Where releases are published: this fork's GitHub releases.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -39,12 +39,17 @@ impl Source {
         }
     }
 }
-pub const ASSET_NAME: &str = "vodka-rdna-win64.zip";
-/// The neural rendering library (`nr/vodka_nr.dll`), published beside the main
-/// archive; refreshed by an update only where its folder is installed.
+pub const ASSET_NAME: &str = "Redline-win64.zip";
+/// Optional neural rendering library archive, kept separate from the main zip.
 pub const NR_ASSET_NAME: &str = "vodka-nr-win64.zip";
 pub const CHECKSUMS_NAME: &str = "SHA256SUMS.txt";
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+fn is_redline_win64_asset(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower == "redline-win64.zip"
+        || (lower.starts_with("redline-v") && lower.ends_with("-win64.zip"))
+}
 
 const MAX_RELEASE_ZIP: u64 = 256 * 1024 * 1024;
 const MAX_RELEASE_MEMBER: u64 = 128 * 1024 * 1024;
@@ -66,6 +71,8 @@ pub struct UpdateInfo {
     pub source: String,
     #[serde(skip)]
     nr_url: Option<String>,
+    #[serde(skip)]
+    asset_name: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -208,22 +215,24 @@ fn allowed_update_url(url: &str) -> bool {
     let Some(rest) = url.strip_prefix("https://") else {
         return false;
     };
-    let host = rest.split('/').next().unwrap_or("");
-    matches!(
-        host,
-        "api.github.com"
-            | "github.com"
-            | "objects.githubusercontent.com"
-            | "release-assets.githubusercontent.com"
-            | "uploads.github.com"
-    )
+    let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
+    let path_lower = path.to_ascii_lowercase();
+    let repo_lower = REPO.to_ascii_lowercase();
+    match host {
+        "api.github.com" => path_lower.starts_with(&format!("repos/{repo_lower}/")),
+        "github.com" => path_lower.starts_with(&format!("{repo_lower}/")),
+        "objects.githubusercontent.com"
+        | "release-assets.githubusercontent.com"
+        | "uploads.github.com" => true,
+        _ => false,
+    }
 }
 
 fn http_client(timeout: Duration) -> Result<Client> {
     Client::builder()
         .connect_timeout(Duration::from_secs(15))
         .timeout(timeout)
-        .user_agent(format!("VODKA-Launcher/{CURRENT_VERSION}"))
+        .user_agent(format!("Redline-Launcher/{CURRENT_VERSION}"))
         .build()
         .context("Creating HTTP client for updater")
 }
@@ -249,7 +258,7 @@ fn append_suffix(path: &Path, suffix: &str) -> PathBuf {
     PathBuf::from(os)
 }
 
-/// The newest vodka-rdna release on GitHub (no mirror: it carries VODKA's builds).
+/// The newest Redline release on GitHub (`xSavunBeyHD/redline` only).
 pub fn check() -> Result<UpdateInfo> {
     check_source(Source::GitHub)
         .map_err(|github| anyhow!("Could not check for updates. GitHub: {github:#}"))
@@ -259,7 +268,7 @@ fn check_source(source: Source) -> Result<UpdateInfo> {
     let release = fetch_releases(source, "?per_page=1")?
         .into_iter()
         .next()
-        .context("vodka-rdna has no release yet")?;
+        .context("Redline has no release yet")?;
     Ok(release_info(source, release))
 }
 
@@ -272,7 +281,7 @@ fn fetch_json(source: Source, url: &str) -> Result<String> {
     let name = source.name();
     let response = request
         .send()
-        .with_context(|| format!("Checking {name} for VODKA updates"))?;
+        .with_context(|| format!("Checking {name} for Redline updates"))?;
     ensure!(
         response.status().is_success(),
         "{name} returned HTTP {}",
@@ -304,7 +313,10 @@ fn release_info(source: Source, release: GitHubRelease) -> UpdateInfo {
             .iter()
             .find(|a| a.name.eq_ignore_ascii_case(name))
     };
-    let asset = find(ASSET_NAME);
+    let asset = release
+        .assets
+        .iter()
+        .find(|a| is_redline_win64_asset(&a.name));
     let checksums = find(CHECKSUMS_NAME);
     let nr = find(NR_ASSET_NAME).map(|a| a.browser_download_url.clone());
     let update_available = is_newer(CURRENT_VERSION, &latest_version) && asset.is_some();
@@ -328,6 +340,7 @@ fn release_info(source: Source, release: GitHubRelease) -> UpdateInfo {
         checksums_url: checksums.map(|a| a.browser_download_url.clone()),
         source: source.name().to_owned(),
         nr_url: nr,
+        asset_name: asset.map(|a| a.name.clone()),
     }
 }
 
@@ -345,7 +358,7 @@ pub(crate) fn nr_package() -> Result<(String, String, String)> {
         .iter()
         .find(|info| info.latest_version == CURRENT_VERSION)
         .or_else(|| infos.first())
-        .with_context(|| format!("No VODKA-RDNA release has {NR_ASSET_NAME} yet"))?;
+        .with_context(|| format!("No Redline release has {NR_ASSET_NAME} yet"))?;
     let url = info.nr_url.clone().unwrap_or_default();
     let sums = info.checksums_url.clone().unwrap_or_default();
     ensure!(
@@ -450,7 +463,7 @@ fn build_stamp(exe: &[u8]) -> Result<&[u8]> {
             stamp = Some(id);
         }
     }
-    stamp.context("Missing VODKA build ID")
+    stamp.context("Missing Redline build ID")
 }
 
 // Claim either shutdown or the file transaction under one lock. A separate
@@ -479,7 +492,7 @@ impl CloseGate {
             .0
             .try_lock()
             .map_err(|_| anyhow!("Another update is in progress"))?;
-        ensure!(!*closing, "VODKA is closing");
+        ensure!(!*closing, "Redline is closing");
         Ok(closing)
     }
 }
@@ -525,14 +538,15 @@ fn download_verified_zip(
     let asset_url = info
         .asset_url
         .as_deref()
-        .context("Release is missing vodka-rdna-win64.zip")?;
+        .context("Release is missing Redline win64 archive")?;
+    let asset_name = info.asset_name.as_deref().unwrap_or(ASSET_NAME);
     download_verified(
         app,
         client,
         info,
         dir,
         asset_url,
-        ASSET_NAME,
+        asset_name,
         info.asset_size,
     )
 }
@@ -584,7 +598,7 @@ fn download_verified(
     emit_progress(
         app,
         "downloading",
-        format!("Downloading VODKA v{}…", info.latest_version),
+        format!("Downloading Redline v{}…", info.latest_version),
         0,
         asset_size,
     );
@@ -628,7 +642,7 @@ fn download_verified(
             emit_progress(
                 app,
                 "downloading",
-                format!("Downloading VODKA v{}…", info.latest_version),
+                format!("Downloading Redline v{}…", info.latest_version),
                 downloaded,
                 total,
             );
@@ -654,8 +668,9 @@ fn download_verified(
     Ok(temp)
 }
 
-/// Relative path allowed to be extracted from a VODKA release archive.
+/// Relative path allowed to be extracted from a Redline release archive.
 /// Never touches `data/`, `cache/`, runtime DLL folders, `launcher-config.json`, or game files.
+/// Deliberately refuses `vodka.exe` / `vodka-launcher.exe` so upstream builds cannot overwrite Redline.
 fn allowed_release_entry(raw: &str) -> Option<PathBuf> {
     let normalized = raw.replace('\\', "/");
     let trimmed = normalized.trim_start_matches("./");
@@ -676,11 +691,11 @@ fn allowed_release_entry(raw: &str) -> Option<PathBuf> {
     let second = iter.next();
     match (first, second) {
         (
-            "vodka.exe" | "vodka-znver5.exe" | "larp.exe" | "vodka-launcher.exe" | "LICENSE"
-            | "README.md" | "README.zh-CN.md" | "CHANGELOG.md" | "play.ps1",
+            "redline.exe" | "redline-launcher.exe" | "play-redline.ps1" | "LICENSE"
+            | "README.md" | "CHANGELOG.md",
             None,
         ) => Some(clean),
-        ("scripts" | "licenses" | "shader-replace", Some(_)) => Some(clean),
+        ("scripts" | "licenses" | "docs" | "shader-replace", Some(_)) => Some(clean),
         // The list of the game's pipelines: hashes and render state only,
         // never its shaders (`created-shaders.bin` is made locally).
         ("pipelines-list", Some(name))
@@ -688,23 +703,6 @@ fn allowed_release_entry(raw: &str) -> Option<PathBuf> {
                 && matches!(
                     name.as_os_str().to_str(),
                     Some("created-pipelines.bin" | "quad-pipelines.txt")
-                ) =>
-        {
-            Some(clean)
-        }
-        // The troubleshooting skill for a player's own AI.
-        ("vodka-rdna-fix", Some(name))
-            if iter.next().is_none()
-                && matches!(
-                    name.as_os_str().to_str(),
-                    Some(
-                        "SKILL.md"
-                            | "switches.md"
-                            | "collect.ps1"
-                            | "switch.ps1"
-                            | "HOW-TO-USE.md"
-                            | "HOW-TO-USE.zh-CN.md"
-                    )
                 ) =>
         {
             Some(clean)
@@ -770,7 +768,7 @@ fn write_atomic_file(dest: &Path, bytes: &[u8]) -> Result<()> {
             if dest.exists() {
                 fs::remove_file(dest).with_context(|| {
                     format!(
-                        "Could not replace {} — close VODKA / the game before updating",
+                        "Could not replace {} — close Redline / the game before updating",
                         dest.display()
                     )
                 })?;
@@ -840,13 +838,13 @@ fn ensure_replaceable(path: &Path, touches: bool) -> Result<()> {
 }
 
 /// Extract validated payload entries from `archive_file` into `install_dir`.
-/// Returns any new `vodka-launcher.exe` bytes separately so the caller can perform
-/// self-replacement only after every non-launcher file (including `vodka.exe`) succeeds.
+/// Returns any new `redline-launcher.exe` bytes separately so the caller can perform
+/// self-replacement only after every non-launcher file (including `redline.exe`) succeeds.
 fn apply_archive(archive_file: File, install_dir: &Path) -> Result<(Option<Vec<u8>>, bool)> {
     let mut archive = ZipArchive::new(archive_file).context("Opening downloaded ZIP archive")?;
     let mut entries: Vec<(PathBuf, Vec<u8>)> = Vec::new();
     let mut launcher_bytes: Option<Vec<u8>> = None;
-    let mut installed_vodka_exe = false;
+    let mut installed_redline_exe = false;
 
     for i in 0..archive.len() {
         let mut member = archive.by_index(i).context("Reading ZIP entry")?;
@@ -872,11 +870,11 @@ fn apply_archive(archive_file: File, install_dir: &Path) -> Result<(Option<Vec<u
             "Archive member {} exceeded size limit",
             rel.display()
         );
-        if rel == Path::new("vodka-launcher.exe") {
+        if rel == Path::new("redline-launcher.exe") {
             launcher_bytes = Some(bytes);
         } else {
-            if rel == Path::new("vodka.exe") {
-                installed_vodka_exe = true;
+            if rel == Path::new("redline.exe") {
+                installed_redline_exe = true;
             }
             entries.push((rel, bytes));
         }
@@ -884,28 +882,11 @@ fn apply_archive(archive_file: File, install_dir: &Path) -> Result<(Option<Vec<u
 
     ensure!(
         !entries.is_empty() || launcher_bytes.is_some(),
-        "Downloaded release archive contained no VODKA files"
+        "Downloaded release archive contained no Redline files"
     );
 
-    // Replace the game programs first, after checking that every one this update replaces
-    // or removes is free: a running game (either build) stops the update before any file
-    // is written, not halfway with a new vodka.exe beside an old launcher.
-    entries.sort_by_key(|(rel, _)| {
-        if rel == Path::new("vodka.exe") || rel == Path::new(crate::cpu::ZEN5) {
-            0
-        } else {
-            1
-        }
-    });
-    let shipped_zen5 = entries
-        .iter()
-        .any(|(rel, _)| rel == Path::new(crate::cpu::ZEN5));
-    let remove_zen5 = installed_vodka_exe && !shipped_zen5;
-    for name in ["vodka.exe", crate::cpu::ZEN5] {
-        let touched = entries.iter().any(|(rel, _)| rel == Path::new(name))
-            || (remove_zen5 && name == crate::cpu::ZEN5);
-        ensure_replaceable(&install_dir.join(name), touched)?;
-    }
+    entries.sort_by_key(|(rel, _)| if rel == Path::new("redline.exe") { 0 } else { 1 });
+    ensure_replaceable(&install_dir.join("redline.exe"), installed_redline_exe)?;
 
     // Track shipped shader-replace/ files so retired .dxil/.views files left over from
     // older releases are pruned once the new release is written.
@@ -918,14 +899,6 @@ fn apply_archive(archive_file: File, install_dir: &Path) -> Result<(Option<Vec<u
         }
         let dest = install_dir.join(&rel);
         write_atomic_file(&dest, &bytes)?;
-    }
-    // A release with vodka.exe but no Zen 5 build: the old one must not stay
-    // beside the new vodka.exe (the launcher also checks their build IDs match).
-    if remove_zen5 {
-        let stale = install_dir.join(crate::cpu::ZEN5);
-        if stale.is_file() {
-            fs::remove_file(&stale).with_context(|| format!("Removing old {}", stale.display()))?;
-        }
     }
     if !new_shader_files.is_empty() {
         let shader_dir = install_dir.join("shader-replace");
@@ -941,7 +914,7 @@ fn apply_archive(archive_file: File, install_dir: &Path) -> Result<(Option<Vec<u
         }
     }
 
-    Ok((launcher_bytes, installed_vodka_exe))
+    Ok((launcher_bytes, installed_redline_exe))
 }
 
 /// The `nr/` members of the neural rendering archive, written into `install_dir`.
@@ -987,7 +960,7 @@ fn apply_nr_archive(archive_file: File, install_dir: &Path) -> Result<usize> {
     Ok(written)
 }
 
-/// Download, SHA-256 verify, extract, self-replace, and relaunch from vodka-rdna's newest
+/// Download, SHA-256 verify, extract, self-replace, and relaunch from Redline's newest
 /// GitHub release, or with `version` (a tag) that older release: a rollback.
 pub fn install_and_restart(
     app: &AppHandle,
@@ -1000,7 +973,7 @@ pub fn install_and_restart(
         None => check()?,
     };
     if version.is_none() && !info.update_available {
-        bail!("VODKA v{} is already up to date", info.current_version);
+        bail!("Redline v{} is already up to date", info.current_version);
     }
 
     let current_exe = std::env::current_exe().context("Locating current launcher executable")?;
@@ -1009,12 +982,12 @@ pub fn install_and_restart(
             .parent()
             .map(Path::to_owned)
             .or_else(|| current_exe.parent().map(Path::to_owned))
-            .context("Could not determine VODKA install directory")?
+            .context("Could not determine Redline install directory")?
     } else {
         current_exe
             .parent()
             .map(Path::to_owned)
-            .context("Could not determine VODKA install directory")?
+            .context("Could not determine Redline install directory")?
     };
 
     let client = http_client(Duration::from_secs(300))?;
@@ -1040,14 +1013,14 @@ pub fn install_and_restart(
     emit_progress(
         app,
         "installing",
-        format!("Installing VODKA v{}…", info.latest_version),
+        format!("Installing Redline v{}…", info.latest_version),
         0,
         None,
     );
     let archive_file = temp
         .reopen()
         .context("Reopening downloaded update archive")?;
-    let (launcher_bytes, installed_vodka_exe) = apply_archive(archive_file, &install_dir)?;
+    let (launcher_bytes, installed_redline_exe) = apply_archive(archive_file, &install_dir)?;
     drop(temp);
     if let Some(nr) = nr {
         let file = nr
@@ -1062,7 +1035,7 @@ pub fn install_and_restart(
         clear_shader_cache_on_update(std::env::var(CLEAR_SHADER_CACHE_ON_UPDATE).ok().as_deref());
     let cache_dir = match Config::load(base) {
         Ok(mut cfg) => {
-            if installed_vodka_exe
+            if installed_redline_exe
                 && crate::config::migrate_core_exe(&mut cfg.paths, Some(&install_dir))
             {
                 let _ = cfg.save(base);
@@ -1099,17 +1072,10 @@ pub fn install_and_restart(
             );
         }
     }
-    if installed_vodka_exe {
-        // Best-effort cleanup of stale larp.exe when vodka.exe is now installed alongside it.
-        let legacy = install_dir.join("larp.exe");
-        if legacy.is_file() && install_dir.join("vodka.exe").is_file() {
-            let _ = fs::remove_file(&legacy);
-        }
-    }
     let mut relaunch_target = current_exe.clone();
     if let Some(new_launcher) = launcher_bytes {
         self_replace_executable(&current_exe, &new_launcher)?;
-        let canonical_launcher = install_dir.join("vodka-launcher.exe");
+        let canonical_launcher = install_dir.join("redline-launcher.exe");
         if canonical_launcher != current_exe {
             let _ = write_atomic_file(&canonical_launcher, &new_launcher);
             relaunch_target = canonical_launcher;
@@ -1119,7 +1085,7 @@ pub fn install_and_restart(
     emit_progress(
         app,
         "restarting",
-        format!("Installed v{} - restarting VODKA...", info.latest_version),
+        format!("Installed v{} - restarting Redline...", info.latest_version),
         0,
         None,
     );
@@ -1187,25 +1153,28 @@ mod tests {
         assert!(allowed_release_entry("pipelines-list/quad-pipelines.txt").is_some());
         assert!(allowed_release_entry("pipelines-list/created-shaders.bin").is_none());
         assert!(allowed_release_entry("pipelines-list/x/created-pipelines.bin").is_none());
-        assert!(allowed_release_entry("pipelines-list/../vodka.exe").is_none());
-        assert!(allowed_release_entry("vodka-rdna-fix/SKILL.md").is_some());
-        assert!(allowed_release_entry("vodka-rdna-fix/collect.ps1").is_some());
-        assert!(allowed_release_entry("vodka-rdna-fix/HOW-TO-USE.zh-CN.md").is_some());
-        assert!(allowed_release_entry("vodka-rdna-fix/other.ps1").is_none());
-        assert!(allowed_release_entry("vodka-rdna-fix/x/SKILL.md").is_none());
+        assert!(allowed_release_entry("pipelines-list/../redline.exe").is_none());
+        assert!(allowed_release_entry("redline.exe").is_some());
+        assert!(allowed_release_entry("redline-launcher.exe").is_some());
+        assert!(allowed_release_entry("play-redline.ps1").is_some());
+        assert!(allowed_release_entry("docs/assets/redline-banner.png").is_some());
+        assert!(allowed_release_entry("vodka.exe").is_none());
+        assert!(allowed_release_entry("vodka-launcher.exe").is_none());
+        assert!(allowed_release_entry("vodka-rdna-fix/SKILL.md").is_none());
     }
 
     #[test]
     fn parses_sha256sums_lines() {
         let hash = "6d8e088e9e26c112fccf49f4655b974637f537947412da59fe8942ec71a720ae";
-        let text = format!("# release sums\n{hash}  vodka-rdna-win64.zip\n");
-        assert_eq!(parse_checksum(&text, ASSET_NAME).as_deref(), Some(hash));
-        let star = format!("{} *dist/vodka-rdna-win64.zip\n", hash.to_uppercase());
-        assert_eq!(parse_checksum(&star, ASSET_NAME).as_deref(), Some(hash));
-        assert_eq!(
-            parse_checksum("badhash  vodka-rdna-win64.zip", ASSET_NAME),
-            None
-        );
+        let name = "Redline-v0.1.0-win64.zip";
+        assert!(is_redline_win64_asset(name));
+        assert!(is_redline_win64_asset("redline-win64.zip"));
+        assert!(!is_redline_win64_asset("vodka-rdna-win64.zip"));
+        let text = format!("# release sums\n{hash}  {name}\n");
+        assert_eq!(parse_checksum(&text, name).as_deref(), Some(hash));
+        let star = format!("{} *dist/{name}\n", hash.to_uppercase());
+        assert_eq!(parse_checksum(&star, name).as_deref(), Some(hash));
+        assert_eq!(parse_checksum("badhash  Redline-v0.1.0-win64.zip", name), None);
     }
 
     #[test]
@@ -1221,14 +1190,15 @@ mod tests {
             let f = File::create(&zip_path).unwrap();
             let mut zw = zip::ZipWriter::new(f);
             let opts = SimpleFileOptions::default();
-            zw.start_file("vodka.exe", opts).unwrap();
-            zw.write_all(b"NEW-VODKA-CORE").unwrap();
-            zw.start_file("vodka-launcher.exe", opts).unwrap();
+            zw.start_file("redline.exe", opts).unwrap();
+            zw.write_all(b"NEW-REDLINE-CORE").unwrap();
+            zw.start_file("redline-launcher.exe", opts).unwrap();
             zw.write_all(b"NEW-LAUNCHER").unwrap();
+            zw.start_file("vodka.exe", opts).unwrap();
+            zw.write_all(b"NOPE-UPSTREAM").unwrap();
             zw.start_file("shader-replace/0123456789abcdef.pixel.dxil", opts)
                 .unwrap();
             zw.write_all(b"SHADER").unwrap();
-            // Disallowed entries (traversal and user data) must be ignored.
             zw.start_file("../escape.txt", opts).unwrap();
             zw.write_all(b"NOPE").unwrap();
             zw.start_file("data/settings.ini", opts).unwrap();
@@ -1236,14 +1206,15 @@ mod tests {
             zw.finish().unwrap();
         }
 
-        let (launcher, installed_vodka) =
+        let (launcher, installed_redline) =
             apply_archive(File::open(&zip_path).unwrap(), dir.path()).unwrap();
-        assert!(installed_vodka);
+        assert!(installed_redline);
         assert_eq!(launcher.as_deref(), Some(b"NEW-LAUNCHER".as_slice()));
         assert_eq!(
-            fs::read(dir.path().join("vodka.exe")).unwrap(),
-            b"NEW-VODKA-CORE"
+            fs::read(dir.path().join("redline.exe")).unwrap(),
+            b"NEW-REDLINE-CORE"
         );
+        assert!(!dir.path().join("vodka.exe").exists());
         assert_eq!(
             fs::read(
                 dir.path()
@@ -1252,7 +1223,6 @@ mod tests {
             .unwrap(),
             b"SHADER"
         );
-        // User data untouched!
         assert_eq!(fs::read(&save_file).unwrap(), b"heat_haze=off\n");
         assert!(!dir.path().parent().unwrap().join("escape.txt").exists());
     }
@@ -1281,7 +1251,7 @@ mod tests {
         release_zip(
             &zip,
             &[
-                ("vodka.exe", b"updated"),
+                ("redline.exe", b"updated"),
                 ("pipelines-list/created-pipelines.bin", b"shipped"),
                 (shader, b"foreign"),
                 (pipelines, b"foreign"),
@@ -1298,46 +1268,13 @@ mod tests {
         }
     }
 
-    #[test]
-    fn the_zen5_build_is_installed_with_vodka_exe_and_removed_without_it() {
-        let dir = tempfile::tempdir().unwrap();
-        let zen5 = dir.path().join(crate::cpu::ZEN5);
-        let zip_path = dir.path().join("release.zip");
-
-        release_zip(
-            &zip_path,
-            &[("vodka.exe", b"NEW-CORE"), (crate::cpu::ZEN5, b"NEW-ZEN5")],
-        );
-        apply_archive(File::open(&zip_path).unwrap(), dir.path()).unwrap();
-        assert_eq!(fs::read(&zen5).unwrap(), b"NEW-ZEN5");
-
-        // A later release without it: the old Zen 5 build must not outlive it.
-        release_zip(&zip_path, &[("vodka.exe", b"NEWER-CORE")]);
-        apply_archive(File::open(&zip_path).unwrap(), dir.path()).unwrap();
-        assert!(!zen5.exists());
-        assert_eq!(
-            fs::read(dir.path().join("vodka.exe")).unwrap(),
-            b"NEWER-CORE"
-        );
-
-        // A release without vodka.exe (launcher only) leaves the game programs alone.
-        fs::write(&zen5, b"KEPT").unwrap();
-        release_zip(&zip_path, &[("vodka-launcher.exe", b"L")]);
-        apply_archive(File::open(&zip_path).unwrap(), dir.path()).unwrap();
-        assert_eq!(fs::read(&zen5).unwrap(), b"KEPT");
-    }
-
-    /// A running game (here: a file held open with no sharing, as Windows holds a
-    /// running program's image) stops the update before anything is written.
     #[cfg(windows)]
     #[test]
-    fn an_update_stops_before_writing_while_either_game_program_is_in_use() {
+    fn an_update_stops_before_writing_while_redline_exe_is_in_use() {
         use std::os::windows::fs::OpenOptionsExt;
         let dir = tempfile::tempdir().unwrap();
-        let core = dir.path().join("vodka.exe");
-        let zen5 = dir.path().join(crate::cpu::ZEN5);
+        let core = dir.path().join("redline.exe");
         fs::write(&core, b"OLD-CORE").unwrap();
-        fs::write(&zen5, b"OLD-ZEN5").unwrap();
         let zip_path = dir.path().join("release.zip");
         let hold = |path: &Path| {
             fs::OpenOptions::new()
@@ -1346,61 +1283,44 @@ mod tests {
                 .open(path)
                 .unwrap()
         };
-
-        // The Zen 5 build running, a release with both: vodka.exe must stay as it was.
         release_zip(
             &zip_path,
-            &[
-                ("vodka.exe", b"NEW-CORE"),
-                (crate::cpu::ZEN5, b"NEW-ZEN5"),
-                ("README.md", b"NEW"),
-            ],
+            &[("redline.exe", b"NEW-CORE"), ("README.md", b"NEW")],
         );
-        let running = hold(&zen5);
-        let error = apply_archive(File::open(&zip_path).unwrap(), dir.path()).unwrap_err();
-        assert!(format!("{error:#}").contains(crate::cpu::ZEN5), "{error:#}");
-        drop(running);
-        assert_eq!(fs::read(&core).unwrap(), b"OLD-CORE");
-        assert!(!dir.path().join("README.md").exists());
-
-        // The Zen 5 build running, a release without it (so it would be removed).
-        release_zip(
-            &zip_path,
-            &[("vodka.exe", b"NEW-CORE"), ("README.md", b"NEW")],
-        );
-        let running = hold(&zen5);
-        assert!(apply_archive(File::open(&zip_path).unwrap(), dir.path()).is_err());
-        drop(running);
-        assert_eq!(fs::read(&core).unwrap(), b"OLD-CORE");
-        assert!(!dir.path().join("README.md").exists());
-
-        // vodka.exe running.
         let running = hold(&core);
         assert!(apply_archive(File::open(&zip_path).unwrap(), dir.path()).is_err());
         drop(running);
-        assert!(zen5.exists() && !dir.path().join("README.md").exists());
+        assert_eq!(fs::read(&core).unwrap(), b"OLD-CORE");
+        assert!(!dir.path().join("README.md").exists());
 
-        // Nothing running: the update goes through.
         apply_archive(File::open(&zip_path).unwrap(), dir.path()).unwrap();
         assert_eq!(fs::read(&core).unwrap(), b"NEW-CORE");
-        assert!(!zen5.exists());
     }
 
     #[test]
-    fn allowed_github_hosts_rejects_untrusted_urls() {
+    fn allowed_github_hosts_rejects_untrusted_and_upstream_vodka_urls() {
         assert!(allowed_update_url(
+            "https://github.com/xSavunBeyHD/redline/releases/download/v0.2.0/Redline-v0.2.0-win64.zip"
+        ));
+        assert!(allowed_update_url(
+            "https://api.github.com/repos/xSavunBeyHD/redline/releases?per_page=1"
+        ));
+        assert!(allowed_update_url(
+            "https://objects.githubusercontent.com/abc/Redline-v0.2.0-win64.zip"
+        ));
+        assert!(!allowed_update_url(
             "https://github.com/VGLALALA/vodka-rdna/releases/download/v0.2.0/vodka-rdna-win64.zip"
         ));
-        assert!(allowed_update_url(
-            "https://objects.githubusercontent.com/abc/vodka-win64.zip"
-        ));
-        assert!(!allowed_update_url("http://github.com/skuza-oss/vodka"));
         assert!(!allowed_update_url(
-            "https://mirror.example/attachments/0b5a598c-ceb8-453a-b96b-795148bcf850"
+            "https://api.github.com/repos/VGLALALA/vodka-rdna/releases"
         ));
+        assert!(!allowed_update_url(
+            "https://github.com/skuza-oss/vodka/releases/download/v0.9.0/vodka-win64.zip"
+        ));
+        assert!(!allowed_update_url("http://github.com/xSavunBeyHD/redline"));
         assert!(!allowed_update_url("https://github.com.evil.example/x.zip"));
         assert!(!allowed_update_url(
-            "https://evil.example.com/vodka-win64.zip"
+            "https://evil.example.com/Redline-v0.2.0-win64.zip"
         ));
     }
 }

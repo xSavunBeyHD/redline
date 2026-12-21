@@ -138,7 +138,7 @@ pub(crate) fn check_shader_replace(config: &Config, root: &Path) -> Check {
             "shaders",
             title,
             Status::Bad,
-            "VODKA's replacement shaders are not installed. Install them under System → Runtimes (they download from VODKA's own release).",
+            "Redline's replacement shaders are not installed. Install them under System → Runtimes (they download from Redline's own release).",
         );
     };
     let audit = audit_shader_replace(&dir);
@@ -155,7 +155,7 @@ pub(crate) fn check_shader_replace(config: &Config, root: &Path) -> Check {
             )
         } else {
             format!(
-                "Found {n} unrecognized extra file(s) in shader-replace. Clean them so only VODKA's shipped shaders remain."
+                "Found {n} unrecognized extra file(s) in shader-replace. Clean them so only Redline's shipped shaders remain."
             )
         };
         let status = if audit.has_foreign_marker || audit.foreign_dxil > 0 {
@@ -174,7 +174,7 @@ pub(crate) fn check_shader_replace(config: &Config, root: &Path) -> Check {
             "shaders",
             title,
             Status::Bad,
-            "The shader-replace folder has no VODKA shader files. Install VODKA's replacement shaders under System → Runtimes.",
+            "The shader-replace folder has no Redline shader files. Install Redline's replacement shaders under System → Runtimes.",
         );
     }
     if !audit.missing_files.is_empty() && !audit.is_source_tree {
@@ -199,7 +199,7 @@ pub(crate) fn check_shader_replace(config: &Config, root: &Path) -> Check {
             title,
             status,
             format!(
-                "Incomplete: {} of {} VODKA shader files are missing in {} ({dxil} .dxil; {shown}{more}). Ray-traced reflections and mirrors break without them. Reinstall VODKA's replacement shaders under System → Runtimes.",
+                "Incomplete: {} of {} Redline shader files are missing in {} ({dxil} .dxil; {shown}{more}). Ray-traced reflections and mirrors break without them. Reinstall Redline's replacement shaders under System → Runtimes.",
                 missing.len(),
                 audit.expected_files,
                 dir.display(),
@@ -211,7 +211,7 @@ pub(crate) fn check_shader_replace(config: &Config, root: &Path) -> Check {
         title,
         Status::Ok,
         format!(
-            "Clean ({} VODKA shader files, no foreign shader packs).",
+            "Clean ({} Redline shader files, no foreign shader packs).",
             audit.vodka_files
         ),
     )

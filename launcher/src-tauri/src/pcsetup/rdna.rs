@@ -33,19 +33,19 @@ pub(crate) fn check_gpu(facts: &Facts) -> Check {
             "gpu",
             title,
             Status::Ok,
-            format!("{vram}. vodka-rdna is made for AMD Radeon cards (tested on an RX 7900 XTX)."),
+            format!("{vram}. Redline is made for AMD Radeon cards (RX 6600 / RDNA 2 / 8 GB tuned)."),
         ),
         0x10de => Check::new(
             "gpu",
             title,
             Status::Info,
-            format!("{vram}. On NVIDIA, VODKA itself (skuza-oss/vodka) is the build to use."),
+            format!("{vram}. On NVIDIA, upstream vodka (skuza-oss/vodka) is the build to use."),
         ),
         _ => Check::new(
             "gpu",
             title,
             Status::Warn,
-            format!("{vram}. vodka-rdna is tested on AMD Radeon only."),
+            format!("{vram}. Redline is tested on AMD Radeon only."),
         ),
     }
 }
@@ -338,7 +338,7 @@ pub(crate) fn check_defender(facts: &Facts, cache_dir: &Path, base: &Path) -> Ch
                     "defender",
                     title,
                     Status::Ok,
-                    format!("Excluded via VODKA launcher: {}.", list_text(&targets)),
+                    format!("Excluded via Redline launcher: {}.", list_text(&targets)),
                 )
             } else {
                 Check::new(

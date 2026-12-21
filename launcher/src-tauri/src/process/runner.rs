@@ -48,7 +48,7 @@ pub(super) fn sync_latest_og_shaders(
     if !config.paths.shader_replace.as_os_str().is_empty() {
         return Ok(());
     }
-    output.message("Checking latest OG VODKA shaders…");
+    output.message("Checking latest upstream shader pack shaders…");
     match crate::runtimes::sync_latest_shaders(root, |message, bytes, total| {
         if let Some(total) = total.filter(|&t| t > 0) {
             let pct = (bytes.saturating_mul(100) / total).min(100);
@@ -59,7 +59,7 @@ pub(super) fn sync_latest_og_shaders(
     }) {
         Ok(crate::runtimes::ShaderSyncOutcome::UpToDate { tag, count }) => {
             output.note(format!(
-                "OG VODKA replacement shaders are up to date ({tag}, {count} files)."
+                "Upstream replacement shaders are up to date ({tag}, {count} files)."
             ));
             Ok(())
         }
@@ -79,7 +79,7 @@ pub(super) fn sync_latest_og_shaders(
                 String::new()
             };
             output.note(format!(
-                "Updated OG VODKA replacement shaders ({detail}, {count} files{pruned})."
+                "Updated upstream replacement shaders ({detail}, {count} files{pruned})."
             ));
             Ok(())
         }
@@ -87,12 +87,12 @@ pub(super) fn sync_latest_og_shaders(
             let dir = root.join("shader-replace");
             if crate::runtimes::has_local_shaders(&dir) {
                 output.note(format!(
-                    "Warning: could not check latest OG VODKA shaders ({error:#}); continuing with existing local shader-replace/."
+                    "Warning: could not check latest upstream shaders ({error:#}); continuing with existing local shader-replace/."
                 ));
                 Ok(())
             } else {
                 anyhow::bail!(
-                    "Missing 'shader-replace' folder next to vodka.exe ({}) and could not download the latest OG VODKA shaders: {error:#}",
+                    "Missing 'shader-replace' folder next to redline.exe ({}) and could not download the latest upstream shaders: {error:#}",
                     dir.display()
                 );
             }

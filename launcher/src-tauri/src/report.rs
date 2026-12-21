@@ -43,7 +43,7 @@ pub fn zip_logs(base: &Path, root: &Path, config: &Config) -> Result<PathBuf> {
         .context("The Desktop folder could not be located")?;
 
     let mut specs = format!(
-        "vodka-rdna launcher {} (build {})\n",
+        "Redline launcher {} (build {})\n",
         env!("CARGO_PKG_VERSION"),
         env!("VODKA_BUILD_ID")
     );
@@ -57,7 +57,7 @@ pub fn zip_logs(base: &Path, root: &Path, config: &Config) -> Result<PathBuf> {
         }
     }
     let exe = &config.paths.larp_exe;
-    specs.push_str(&format!("vodka.exe: {}\n", exe.display()));
+    specs.push_str(&format!("redline.exe: {}\n", exe.display()));
     specs.push_str(&format!(
         "game program: {} (Zen 5 CPU: {}, optimized build: {})\n",
         crate::cpu::game_exe(exe, config.launch.cpu_optimized).display(),
@@ -97,7 +97,7 @@ pub fn zip_logs(base: &Path, root: &Path, config: &Config) -> Result<PathBuf> {
     let stamp = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
-    let target = desktop.join(format!("vodka-rdna-logs-{stamp}.zip"));
+    let target = desktop.join(format!("redline-logs-{stamp}.zip"));
     let mut zip =
         ZipWriter::new(fs::File::create(&target).context("Creating the zip on the Desktop")?);
     let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);

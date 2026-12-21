@@ -597,10 +597,10 @@ pub(crate) fn dxr_check(
             Status::Warn,
             match dxr.tier {
                 Some(raw) if raw > 0 => format!(
-                    "{gpu} reports DXR tier {} to VODKA. Its lighting needs tier 1.1.",
+                    "{gpu} reports DXR tier {} to Redline. Its lighting needs tier 1.1.",
                     tier_name(raw)
                 ),
-                _ => format!("{gpu} reports no DXR support to VODKA. Its lighting needs tier 1.1."),
+                _ => format!("{gpu} reports no DXR support to Redline. Its lighting needs tier 1.1."),
             },
         )
         .guide("dxr-driver"),
@@ -608,7 +608,7 @@ pub(crate) fn dxr_check(
             "dxr",
             TITLE,
             Status::Info,
-            "Turned off in VODKA's launch settings, so lighting is simplified.",
+            "Turned off in Redline's launch settings, so lighting is simplified.",
         ),
         DxrKind::DriverProfileDisabled => {
             let detail = match (dxr.off, drs) {

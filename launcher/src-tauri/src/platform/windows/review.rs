@@ -73,19 +73,19 @@ fn runner(config: &Config) -> Result<&Path> {
     let exe = crate::pcsetup::setup_runner(&config.paths.larp_exe)?;
     anyhow::ensure!(
         vodka_runner(exe),
-        "Select a VODKA core (vodka.exe) from a VODKA release first."
+        "Select a Redline core (redline.exe) from a Redline release first."
     );
     Ok(exe)
 }
 
 fn runner_text(exe: &Path) -> Result<&str> {
     exe.to_str()
-        .context("The VODKA core path cannot be used for driver settings.")
+        .context("The Redline core path cannot be used for driver settings.")
 }
 
 fn app_name(exe: &Path) -> String {
     exe.file_name()
-        .map_or_else(|| "vodka.exe".into(), |n| n.to_string_lossy().into_owned())
+        .map_or_else(|| "redline.exe".into(), |n| n.to_string_lossy().into_owned())
 }
 
 /// Shown for a restore point that cannot be read (translated in the UI).
@@ -122,7 +122,7 @@ pub(crate) fn preview(id: &str, restore: bool, config: &Config) -> Result<serde_
             let backup = pagefile::load_backup()
                 .map_err(|_| anyhow::anyhow!(UNREADABLE))?
                 .filter(|b| b.restorable(&pagefile::read_paging_files()))
-                .context("There is no VODKA pagefile change to restore. Recheck to refresh.")?;
+                .context("There is no Redline pagefile change to restore. Recheck to refresh.")?;
             let token = planner::restore_fingerprint(&backup);
             issue("pagefile", true, &token);
             serde_json::to_value(planner::restore_preview(&backup, token))?
@@ -138,7 +138,7 @@ pub(crate) fn preview(id: &str, restore: bool, config: &Config) -> Result<serde_
             match dxr::load_backup() {
                 Err(_) => bail!(UNREADABLE),
                 Ok(Some(old)) if old.outstanding(|other| outstanding_read(other, text, &drs)) => {
-                    bail!("An earlier VODKA change is still in place. Restore it first.")
+                    bail!("An earlier Redline change is still in place. Restore it first.")
                 }
                 Ok(_) => {}
             }
@@ -159,7 +159,7 @@ pub(crate) fn preview(id: &str, restore: bool, config: &Config) -> Result<serde_
             let backup = dxr::load_backup()
                 .map_err(|_| anyhow::anyhow!(UNREADABLE))?
                 .filter(|b| b.restorable(text, &dxr::read(exe)))
-                .context("There is no VODKA DXR change to restore. Recheck to refresh.")?;
+                .context("There is no Redline DXR change to restore. Recheck to refresh.")?;
             let token = dxr_plan::restore_fingerprint(&backup);
             issue("dxr", true, &token);
             serde_json::to_value(dxr_plan::Preview {

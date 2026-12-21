@@ -71,7 +71,7 @@ impl RunningChild {
     ) -> Result<Self> {
         use anyhow::Context;
         Ok(Self {
-            child: installation.spawn(cmd).context("Starting vodka.exe")?,
+            child: installation.spawn(cmd).context("Starting redline.exe")?,
         })
     }
     pub(crate) fn poll(&mut self, cancel: bool) -> Result<Option<std::process::ExitStatus>> {

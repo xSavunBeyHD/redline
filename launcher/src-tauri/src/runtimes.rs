@@ -128,16 +128,16 @@ impl Package {
 const PACKAGES: &[Package] = &[
     Package {
         id: "nr",
-        title: "VODKA-RDNA neural rendering",
-        detail: "AMD neural rendering library (vodka_nr.dll in the nr folder) from VODKA-RDNA's release, with the model extractor. The model comes from your own nvngx_dlssnr.dll.",
+        title: "Redline neural rendering",
+        detail: "AMD neural rendering library (vodka_nr.dll in the nr folder) from Redline's release, with the model extractor. The model comes from your own nvngx_dlssnr.dll.",
         folder: "nr",
         source: Source::RdnaNr,
         members: &[],
     },
     Package {
         id: "shaders",
-        title: "VODKA replacement shaders (latest)",
-        detail: "Latest fixed shaders pulled automatically from OG VODKA releases on GitHub (skuza-oss/vodka) on launch.",
+        title: "Replacement shaders (latest)",
+        detail: "Latest fixed shaders pulled automatically from upstream shader pack releases on GitHub (skuza-oss/vodka) on launch.",
         folder: "shader-replace",
         source: Source::LatestOgVodkaShaders,
         members: include!(concat!(env!("OUT_DIR"), "/shader_pack.rs")),
@@ -503,7 +503,7 @@ fn status(root: &Path, package: &Package) -> Status {
     if matches!(package.source, Source::LatestOgVodkaShaders)
         && let Some(manifest) = read_shader_manifest(root)
     {
-        title = format!("VODKA replacement shaders ({})", manifest.tag);
+        title = format!("Replacement shaders ({})", manifest.tag);
         for (name, expected) in &manifest.files {
             let file = dir.join(name);
             if !file.is_file() {
@@ -1017,7 +1017,10 @@ pub fn install(app: &AppHandle, root: &Path, id: Option<&str>, batch: &InstallBa
         // connecting and each stalled read; `deadline` bounds the whole transfer.
         .connect_timeout(Duration::from_secs(if automatic { 5 } else { 15 }))
         .read_timeout(Duration::from_secs(if automatic { 45 } else { 900 }))
-        .user_agent("VODKA Launcher/0.7.8")
+        .user_agent(format!(
+            "Redline-Launcher/{}",
+            crate::updater::CURRENT_VERSION
+        ))
         .build()?;
     if let Some(id) = id {
         let package = lookup(id)?;
@@ -1073,13 +1076,13 @@ pub fn import(app: &AppHandle, root: &Path, id: &str, files: &[PathBuf]) -> Resu
         if matches!(package.source, Source::LatestOgVodkaShaders) {
             ensure!(
                 display.to_ascii_lowercase().ends_with(".zip"),
-                "Choose a VODKA release archive (.zip) containing shader-replace/"
+                "Choose a shader pack release archive (.zip) containing shader-replace/"
             );
             let previous = read_shader_manifest(root);
             let (archive_sha, extracted) =
                 extract_og_shaders(source, &dir, None).with_context(|| {
                     format!(
-                        "{display} is not a valid VODKA release archive containing shader-replace/"
+                        "{display} is not a valid shader pack release archive containing shader-replace/"
                     )
                 })?;
             let _transaction = crate::updater::begin_file_transaction()?;
@@ -1248,7 +1251,7 @@ fn fetch_og_release(client: &reqwest::blocking::Client) -> Result<(OgRelease, &'
         Err(err) => errors.push(format!("GitHub release page: {err}")),
     }
     bail!(
-        "Could not check latest OG VODKA release (skuza-oss/vodka): {}",
+        "Could not check latest upstream shader pack release (skuza-oss/vodka): {}",
         errors.join("; ")
     )
 }
@@ -1288,7 +1291,7 @@ fn extract_og_shaders(
         verify(&actual_archive_sha, expected, OG_VODKA_ZIP_ASSET)?;
     }
     archive.seek(SeekFrom::Start(0))?;
-    let mut zip = ZipArchive::new(archive).context("Opening OG VODKA release archive")?;
+    let mut zip = ZipArchive::new(archive).context("Opening upstream shader pack release archive")?;
     let mut staged = Vec::new();
     let mut seen = HashSet::new();
     for index in 0..zip.len() {
@@ -1314,7 +1317,7 @@ fn extract_og_shaders(
         staged
             .iter()
             .any(|(name, _, _)| name.to_ascii_lowercase().ends_with(".dxil")),
-        "OG VODKA release archive contained no shader-replace/*.dxil files"
+        "Upstream shader pack release archive contained no shader-replace/*.dxil files"
     );
     Ok((actual_archive_sha, staged))
 }
@@ -1487,14 +1490,14 @@ fn extract_nr(mut archive: impl Read + Seek, root: &Path, sha256: Option<&str>) 
 /// newest that has one), checks it against the release's SHA256SUMS.txt and
 /// puts its `nr/` folder beside the core.
 pub fn install_nr(root: &Path, mut on_progress: impl FnMut(&str, u64, Option<u64>)) -> Result<()> {
-    on_progress("Checking VODKA-RDNA's release…", 0, None);
+    on_progress("Checking Redline's release…", 0, None);
     let (tag, url, sums_url) = crate::updater::nr_package()?;
     let client = reqwest::blocking::Client::builder()
         .https_only(true)
         .connect_timeout(Duration::from_secs(15))
         .timeout(Duration::from_secs(900))
         .user_agent(format!(
-            "VODKA-Launcher/{}",
+            "Redline-Launcher/{}",
             crate::updater::CURRENT_VERSION
         ))
         .build()?;
@@ -1531,12 +1534,12 @@ pub fn sync_latest_shaders(
         .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(300))
         .user_agent(format!(
-            "VODKA-Launcher/{}",
+            "Redline-Launcher/{}",
             crate::updater::CURRENT_VERSION
         ))
         .build()?;
     on_progress(
-        "Checking latest OG VODKA shaders (skuza-oss/vodka)…",
+        "Checking latest upstream shaders (skuza-oss/vodka)…",
         0,
         None,
     );
@@ -1546,31 +1549,31 @@ pub fn sync_latest_shaders(
         .assets
         .iter()
         .find(|a| a.name.eq_ignore_ascii_case(OG_VODKA_ZIP_ASSET))
-        .ok_or_else(|| anyhow!("OG VODKA {tag} ({source}) has no {OG_VODKA_ZIP_ASSET} asset"))?;
+        .ok_or_else(|| anyhow!("Upstream shader pack {tag} ({source}) has no {OG_VODKA_ZIP_ASSET} asset"))?;
     let sums_asset = release
         .assets
         .iter()
         .find(|a| a.name.eq_ignore_ascii_case(OG_VODKA_SUMS_ASSET))
-        .ok_or_else(|| anyhow!("OG VODKA {tag} ({source}) has no {OG_VODKA_SUMS_ASSET} asset"))?;
+        .ok_or_else(|| anyhow!("Upstream shader pack {tag} ({source}) has no {OG_VODKA_SUMS_ASSET} asset"))?;
     ensure!(
         allowed_shader_url(&zip_asset.browser_download_url),
-        "Refusing untrusted OG VODKA archive URL"
+        "Refusing untrusted upstream shader archive URL"
     );
     ensure!(
         allowed_shader_url(&sums_asset.browser_download_url),
-        "Refusing untrusted OG VODKA checksums URL"
+        "Refusing untrusted upstream shader checksums URL"
     );
 
     let sums_text = client
         .get(&sums_asset.browser_download_url)
         .send()
-        .context("Fetching OG VODKA SHA256SUMS.txt")?
+        .context("Fetching upstream shader SHA256SUMS.txt")?
         .error_for_status()
-        .context("Fetching OG VODKA SHA256SUMS.txt")?
+        .context("Fetching upstream shader SHA256SUMS.txt")?
         .text()
-        .context("Reading OG VODKA SHA256SUMS.txt")?;
+        .context("Reading upstream shader SHA256SUMS.txt")?;
     let expected_sha = parse_checksum(&sums_text, OG_VODKA_ZIP_ASSET).ok_or_else(|| {
-        anyhow!("OG VODKA {tag} SHA256SUMS.txt did not list {OG_VODKA_ZIP_ASSET}")
+        anyhow!("Upstream shader pack {tag} SHA256SUMS.txt did not list {OG_VODKA_ZIP_ASSET}")
     })?;
 
     let dir = root.join("shader-replace");
@@ -1589,7 +1592,7 @@ pub fn sync_latest_shaders(
     let made = !dir.exists();
     fs::create_dir_all(&dir)?;
     let result = (|| {
-        let label = format!("Downloading OG VODKA {tag} shaders");
+        let label = format!("Downloading upstream {tag} shaders");
         let archive = download_stream(
             &client,
             &dir,
@@ -1597,9 +1600,9 @@ pub fn sync_latest_shaders(
             &label,
             &mut on_progress,
         )?;
-        on_progress(&format!("Verifying OG VODKA {tag} shaders…"), 0, None);
+        on_progress(&format!("Verifying upstream {tag} shaders…"), 0, None);
         let (archive_sha, staged) = extract_og_shaders(archive, &dir, Some(&expected_sha))?;
-        on_progress(&format!("Installing OG VODKA {tag} shaders…"), 0, None);
+        on_progress(&format!("Installing upstream {tag} shaders…"), 0, None);
         install_extracted_shaders(root, &dir, tag, archive_sha, staged, previous.as_ref())
     })();
     if result.is_err() && made {

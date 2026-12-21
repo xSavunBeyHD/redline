@@ -324,7 +324,7 @@ impl Default for Theme {
 
 pub(crate) use crate::platform::system_language;
 fn default_language() -> String {
-    "auto".into()
+    "en".into()
 }
 
 // Shared with the importer's validation hints.
@@ -725,7 +725,7 @@ pub fn writable_dir(path: &Path) -> Result<PathBuf> {
     ensure!(resolved.is_dir(), "{} is a file", parent.display());
     ensure!(
         !is_in_source_tree(&resolved),
-        "Choose a folder outside the VODKA source tree"
+        "Choose a folder outside the Redline source tree"
     );
     Ok(path)
 }
@@ -749,7 +749,7 @@ pub fn validate_runner_target(path: &Path) -> Result<()> {
 
 fn check_runner_names(path: &Path, resolved: Option<&Path>) -> Result<()> {
     const LAUNCHER: &str =
-        "That is the launcher itself. Check the VODKA core in Settings → Launcher → Folders.";
+        "That is the launcher itself. Check the Redline core in Settings → Launcher → Folders.";
     for candidate in std::iter::once(path).chain(resolved) {
         if let Some(name) = candidate.file_name() {
             let title = candidate.parent().and_then(title_exe);
@@ -758,10 +758,11 @@ fn check_runner_names(path: &Path, resolved: Option<&Path>) -> Result<()> {
                     .as_deref()
                     .and_then(Path::file_name)
                     .is_none_or(|title| !name.eq_ignore_ascii_case(title)),
-                "Check the VODKA core in Settings → Launcher → Folders."
+                "Check the Redline core in Settings → Launcher → Folders."
             );
             ensure!(
-                !name.eq_ignore_ascii_case("vodka-launcher.exe")
+                !name.eq_ignore_ascii_case("redline-launcher.exe")
+                    && !name.eq_ignore_ascii_case("vodka-launcher.exe")
                     && !name.eq_ignore_ascii_case("larp-launcher.exe"),
                 LAUNCHER
             );
@@ -789,7 +790,7 @@ pub fn validate_path(key: &str, path: &Path) -> Result<()> {
                     && path
                         .extension()
                         .is_some_and(|ext| ext.eq_ignore_ascii_case("exe")),
-                "Check the VODKA core in Settings → Launcher → Folders."
+                "Check the Redline core in Settings → Launcher → Folders."
             );
             validate_runner_target(path)?;
         }

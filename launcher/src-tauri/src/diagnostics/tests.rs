@@ -203,13 +203,12 @@ fn safe_issue_form_is_allowlisted_and_contains_no_report_data() {
     let url = reqwest::Url::parse(ISSUE_URL).unwrap();
     assert_eq!(url.scheme(), "https");
     assert_eq!(url.host_str(), Some("github.com"));
-    assert_eq!(url.path(), "/VGLALALA/vodka-rdna/issues/new");
+    assert_eq!(url.path(), "/xSavunBeyHD/redline/issues/new");
     let fields: std::collections::HashMap<_, _> = url.query_pairs().collect();
-    assert_eq!(fields.len(), 4);
-    assert_eq!(fields["template"], "bug_report.yml");
+    assert_eq!(fields.len(), 2);
     assert!(!fields["title"].is_empty());
-    assert!(fields["what"].contains("diagnostics"));
-    assert!(fields["logs"].contains("paste"));
+    assert!(fields["body"].contains("diagnostics"));
+    assert!(fields["body"].contains("paste"));
     assert!(ISSUE_URL.len() < 400);
 }
 
@@ -231,7 +230,7 @@ fn report_uses_validated_settings_and_verified_release_stamp_without_running_it(
         "upscaler_mode = native\nnickname = private-data\n",
     )
     .unwrap();
-    let exe = b"MZ...VODKA-BUILD-ID:123456789abc-20261212000000;";
+    let exe = b"MZ...REDLINE-BUILD-ID:123456789abc-20261212000000;";
     fs::write(&paths.larp_exe, exe).unwrap();
     let mut history = History::default();
     for (source, kind, path) in [
@@ -280,7 +279,7 @@ fn malformed_or_missing_inputs_produce_no_raw_errors_or_untrusted_settings() {
     let mut config = Config::default();
     config.launch.resolution = "secret".to_owned();
     config.paths.larp_exe = temp.path().join("secret.exe");
-    for bytes in [&b"malformed"[..], b"MZ...VODKA-BUILD-ID:123456789abc-20261212000000;VODKA-BUILD-ID:123456789abc-20261212000001;"] {
+    for bytes in [&b"malformed"[..], b"MZ...REDLINE-BUILD-ID:123456789abc-20261212000000;REDLINE-BUILD-ID:123456789abc-20261212000001;"] {
         fs::write(&config.paths.larp_exe, bytes).unwrap();
         assert_eq!(updater::installed_build_id(&config.paths.larp_exe), None);
     }
