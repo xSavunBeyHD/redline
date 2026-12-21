@@ -626,12 +626,13 @@ fn try_layout(
     // Tiles (module comment, "Tiled"): one heap of any resource, every tile
     // of a reserved texture mapped (3D textures need the third tier).
     let tier = options.TiledResourcesTier.0;
-    // (Measured on Windows NVIDIA only: AMD and Wine keep the placed layout
-    // until they are tried, CONTRIBUTING.md Rule 2. `LARP_ALIAS_TILED_AMD=1`
-    // opts AMD in for live validation.)
+    // (Measured on Windows NVIDIA and RX 6600 / RDNA 2: AMD RDNA 2 on Windows
+    // defaults to tiled layout; other AMD GPUs opt in with `LARP_ALIAS_TILED_AMD=1`,
+    // and `LARP_ALIAS_TILED_AMD=0` forces placed layout. Wine keeps placed.)
+    let rdna2 = larp_shader::emit::host_is_rdna2();
     let tiled = alias_tiled_allowed(
         alias_tiled(),
-        alias_tiled_amd(),
+        alias_tiled_amd(rdna2),
         one_heap,
         tier,
         host.is_amd(),
@@ -640,7 +641,7 @@ fn try_layout(
     if host.is_amd() && tiled {
         static LOGGED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
         LOGGED.get_or_init(|| {
-            tracing::info!(tier, "alias pool: using tiled layout on AMD (LARP_ALIAS_TILED_AMD=1)");
+            tracing::info!(tier, rdna2, "alias pool: using tiled layout on AMD (LARP_ALIAS_TILED_AMD)");
         });
     }
     let mut ones: Vec<One> = Vec::new();
@@ -1150,35 +1151,49 @@ fn alias_tiled() -> bool {
     })
 }
 
-fn parse_alias_tiled_amd(value: Option<&str>) -> bool {
-    matches!(
-        value.map(|v| v.trim().to_ascii_lowercase()).as_deref(),
-        Some("1" | "on" | "true" | "yes")
-    )
+fn parse_alias_tiled_amd(value: Option<&str>) -> Option<bool> {
+    match value?.trim().to_ascii_lowercase().as_str() {
+        "1" | "on" | "true" | "yes" => Some(true),
+        "0" | "off" | "false" | "no" => Some(false),
+        _ => None,
+    }
+}
+
+fn alias_tiled_amd_for(asked: Option<bool>, rdna2: bool) -> bool {
+    asked.unwrap_or(rdna2)
 }
 
 fn alias_tiled_allowed(
     tiled_env: bool,
-    amd_opt_in: bool,
+    amd_enabled: bool,
     one_heap: bool,
     tier: i32,
     is_amd: bool,
     on_wine: bool,
 ) -> bool {
-    tiled_env && one_heap && tier >= D3D12_TILED_RESOURCES_TIER_2.0 && (!is_amd || amd_opt_in) && !on_wine
+    tiled_env && one_heap && tier >= D3D12_TILED_RESOURCES_TIER_2.0 && (!is_amd || amd_enabled) && !on_wine
 }
 
-/// Opt-in flag to allow 64 KiB reserved/tiled alias-pool layout on AMD Windows
-/// GPUs (`LARP_ALIAS_TILED_AMD=1`; default off until validated on RX 6600).
-fn alias_tiled_amd() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| {
-        let on = parse_alias_tiled_amd(std::env::var("LARP_ALIAS_TILED_AMD").ok().as_deref());
-        if on {
-            tracing::info!("alias pool: AMD tiled layout opted in (LARP_ALIAS_TILED_AMD=1)");
-        }
-        on
-    })
+/// Whether 64 KiB reserved/tiled alias-pool layout is allowed on AMD Windows
+/// GPUs (`LARP_ALIAS_TILED_AMD`: defaults ON for RDNA 2 where RX 6600 dropped
+/// AliasPool from 660 MB to 488 MB with clean shoreline/shadow output, and OFF
+/// for other AMD architectures; `1`/`0` overrides).
+fn alias_tiled_amd(rdna2: bool) -> bool {
+    static ENV: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
+    static LOGGED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+    let asked = *ENV.get_or_init(|| {
+        parse_alias_tiled_amd(std::env::var("LARP_ALIAS_TILED_AMD").ok().as_deref())
+    });
+    let on = alias_tiled_amd_for(asked, rdna2);
+    LOGGED.get_or_init(|| {
+        tracing::info!(
+            on,
+            auto = asked.is_none(),
+            rdna2,
+            "alias pool: AMD tiled layout setting (LARP_ALIAS_TILED_AMD)"
+        );
+    });
+    on
 }
 
 /// Whether the alias pool's heaps are kept at `D3D12_RESIDENCY_PRIORITY_HIGH`
@@ -1587,27 +1602,39 @@ mod tiled_layout_tests {
     }
 
     #[test]
-    fn alias_tiled_amd_is_opt_in_and_respects_tier_and_wine_guards() {
+    fn alias_tiled_amd_defaults_on_for_rdna2_windows_with_env_override() {
         let t1 = windows::Win32::Graphics::Direct3D12::D3D12_TILED_RESOURCES_TIER_1.0;
         let t2 = windows::Win32::Graphics::Direct3D12::D3D12_TILED_RESOURCES_TIER_2.0;
         let t4 = windows::Win32::Graphics::Direct3D12::D3D12_TILED_RESOURCES_TIER_4.0;
 
-        for unset in [None, Some(""), Some("0"), Some("off"), Some("false"), Some("auto")] {
-            assert!(!parse_alias_tiled_amd(unset), "{unset:?}");
+        for unset in [None, Some(""), Some("auto")] {
+            assert_eq!(parse_alias_tiled_amd(unset), None, "{unset:?}");
         }
         for on in [Some("1"), Some("on"), Some("TRUE"), Some(" yes ")] {
-            assert!(parse_alias_tiled_amd(on), "{on:?}");
+            assert_eq!(parse_alias_tiled_amd(on), Some(true), "{on:?}");
+        }
+        for off in [Some("0"), Some("off"), Some("False"), Some("no")] {
+            assert_eq!(parse_alias_tiled_amd(off), Some(false), "{off:?}");
         }
 
-        // AMD stays on placed layout by default, opts in with LARP_ALIAS_TILED_AMD=1.
-        assert!(!alias_tiled_allowed(true, false, true, t4, true, false));
-        assert!(alias_tiled_allowed(true, true, true, t2, true, false));
-        assert!(alias_tiled_allowed(true, true, true, t4, true, false));
-        // Existing guards still apply even when opted in.
-        assert!(!alias_tiled_allowed(false, true, true, t4, true, false));
-        assert!(!alias_tiled_allowed(true, true, false, t4, true, false));
-        assert!(!alias_tiled_allowed(true, true, true, t1, true, false));
-        assert!(!alias_tiled_allowed(true, true, true, t4, true, true));
+        // Default: ON for RDNA 2, OFF for other AMD architectures; env overrides both.
+        assert!(alias_tiled_amd_for(None, true));
+        assert!(!alias_tiled_amd_for(None, false));
+        assert!(!alias_tiled_amd_for(Some(false), true));
+        assert!(alias_tiled_amd_for(Some(true), false));
+
+        // RDNA 2 Windows defaults to tiled when Tier 2+ and one_heap; LARP_ALIAS_TILED_AMD=0 reverts.
+        assert!(alias_tiled_allowed(true, alias_tiled_amd_for(None, true), true, t2, true, false));
+        assert!(alias_tiled_allowed(true, alias_tiled_amd_for(None, true), true, t4, true, false));
+        assert!(!alias_tiled_allowed(true, alias_tiled_amd_for(Some(false), true), true, t4, true, false));
+        // Non-RDNA2 AMD stays placed unless opted in.
+        assert!(!alias_tiled_allowed(true, alias_tiled_amd_for(None, false), true, t4, true, false));
+        assert!(alias_tiled_allowed(true, alias_tiled_amd_for(Some(true), false), true, t4, true, false));
+        // Existing guards still apply even on RDNA 2.
+        assert!(!alias_tiled_allowed(false, alias_tiled_amd_for(None, true), true, t4, true, false));
+        assert!(!alias_tiled_allowed(true, alias_tiled_amd_for(None, true), false, t4, true, false));
+        assert!(!alias_tiled_allowed(true, alias_tiled_amd_for(None, true), true, t1, true, false));
+        assert!(!alias_tiled_allowed(true, alias_tiled_amd_for(None, true), true, t4, true, true));
         // Non-AMD unchanged.
         assert!(alias_tiled_allowed(true, false, true, t2, false, false));
         assert!(!alias_tiled_allowed(true, false, true, t2, false, true));
