@@ -146,6 +146,7 @@ fn vram([budget, used, ..]: [u64; 4]) -> larp_overlay::Vram {
         used,
         target: crate::cardmem::figures().map(|f| f.target()),
         budget,
+        pressure_level: Some(crate::cardmem::pressure_level()),
         pools: pools(&crate::hostmem::now(), used),
     }
 }

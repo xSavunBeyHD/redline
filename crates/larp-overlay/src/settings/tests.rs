@@ -105,6 +105,7 @@ fn redline_header_badge_and_card_groups_stay_within_bounds() {
         used: (6.5 * 1_073_741_824.0) as u64,
         budget: (7.0 * 1_073_741_824.0) as u64,
         target: Some((7.0 * 1_073_741_824.0) as u64),
+        pressure_level: None,
         pools: vec![],
     });
     let motion = SettingsMotion {

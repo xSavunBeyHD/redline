@@ -225,6 +225,7 @@ fn main() -> Result<()> {
     }
     // Logs the whole marker so link-time optimisation cannot drop its text.
     tracing::info!(build = std::hint::black_box(BUILD_ID), "Redline build");
+    larp_gpu::overlay::set_version(env!("REDLINE_VERSION"));
     larp_tracy::thread_name("larp-main");
     larp_tracy::wait_for_profiler();
     let cli = Cli::parse();

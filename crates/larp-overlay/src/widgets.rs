@@ -536,7 +536,7 @@ mod tests {
     fn over_target_usage_without_pools_keeps_the_marker_and_gap() {
         let theme = Theme::EMBER;
         let mut canvas = Canvas::new(Size::new(100.0, 16.0), 1.0, theme.bg);
-        let vram = Vram { budget: 100, target: Some(50), used: 80, pools: vec![] };
+        let vram = Vram { budget: 100, target: Some(50), used: 80, ..Vram::default() };
         vram_bar(&mut canvas, &theme, Rect::new(0.0, 4.0, 100.0, 8.0), &vram);
         let picture = canvas.finish(0.0);
         let row = &picture.pixels[8 * 100..];
@@ -551,7 +551,7 @@ mod tests {
     #[test]
     fn vram_heat_ramp_moves_from_ok_through_warn_to_redline_stripe() {
         let theme = Theme::REDLINE;
-        let sample = |used| Vram { budget: 1000, target: Some(1000), used, pools: vec![] };
+        let sample = |used| Vram { budget: 1000, target: Some(1000), used, ..Vram::default() };
         assert_eq!(vram_heat_colour(&theme, &sample(500)), theme.ok);
         assert_eq!(vram_heat_colour(&theme, &sample(690)), theme.ok);
         let mid = vram_heat_colour(&theme, &sample(850));

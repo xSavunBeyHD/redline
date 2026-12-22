@@ -52,6 +52,18 @@ fn build_id() {
         .filter(|v| !v.is_empty())
         .or_else(|| std::env::var("VODKA_BUILD_ID").ok().filter(|v| !v.is_empty()));
     println!("cargo:rustc-env=REDLINE_BUILD_ID={}", id.as_deref().unwrap_or("dev"));
+
+    // Derive overlay version badge from the latest git v* tag, falling back to Cargo.toml.
+    let version = std::process::Command::new("git")
+        .args(["describe", "--tags", "--abbrev=0", "--match", "v[0-9]*"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .and_then(|o| String::from_utf8(o.stdout).ok())
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| format!("v{}", env!("CARGO_PKG_VERSION")));
+    println!("cargo:rustc-env=REDLINE_VERSION={version}");
 }
 
 /// A replacement's stage names and dxc's target profiles.

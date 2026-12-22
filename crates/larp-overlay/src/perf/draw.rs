@@ -6,7 +6,10 @@ use crate::lang::tr;
 
 impl Layout<'_> {
     pub fn draw(self, t: &Theme, scale: f32, opacity: u32) -> Picture {
-        let mut canvas = Canvas::panel(self.size, scale, t.bg, opacity);
+        let redline = widgets::is_redline(t);
+        let radius = if redline { 12.0 } else { 10.0 };
+        let bg = if redline { t.bg.mix(t.panel, 0.25) } else { t.bg };
+        let mut canvas = Canvas::panel(self.size, scale, bg, opacity);
         for (r, block) in self.blocks {
             let y = r.center().y;
             match block {
@@ -15,9 +18,19 @@ impl Layout<'_> {
                     let brand = TextStyle::new(Face::ItalicBlack, 13.5);
                     let end = left(&mut canvas, r.x + ROW + 6.0, y, "REDLINE", brand, t.fg);
                     // Minimal crimson rev-line tick right after the wordmark.
-                    canvas.fill(Rect::new(end + 5.0, y - 0.75, 10.0, 1.5), Theme::REDLINE_STRIPE);
-                    let version = fit(version, VALUE, (r.right() - end - 20.0).max(0.0));
-                    right(&mut canvas, r.right(), y, &version, VALUE, t.muted);
+                    canvas.fill(Rect::new(end + 5.0, y - 0.75, 8.0, 1.5), Theme::REDLINE_STRIPE);
+                    if !version.is_empty() {
+                        let badge_style = TextStyle::new(Face::SemiBold, 10.5);
+                        let max_w = (r.right() - (end + 18.0) - 10.0).max(0.0);
+                        if max_w >= 16.0 {
+                            let label = fit(version, badge_style, max_w);
+                            let bw = measure(&label, badge_style) + 10.0;
+                            let pill = Rect::new(end + 17.0, y - 7.5, bw, 15.0);
+                            canvas.rounded(pill, 4.0, t.surface);
+                            canvas.outline(pill, 4.0, 1.0, t.line_strong);
+                            left(&mut canvas, pill.x + 5.0, y, &label, badge_style, t.fg.mix(t.muted, 0.25));
+                        }
+                    }
                 }
                 Block::Rate { displayed, real } => rate(&mut canvas, t, r, displayed, real),
                 Block::Resolution(render, fg) => resolution(&mut canvas, t, r, render, fg),
@@ -55,16 +68,20 @@ impl Layout<'_> {
             }
         }
         let bounds = Rect::new(0.0, 0.0, self.size.width, self.size.height);
-        canvas.outline(bounds, 10.0, 1.0, t.line);
-        if widgets::is_redline(t) {
-            // Signature 3 px racing-red left rail clipped to rounded corners.
-            canvas.clipped(Rect::new(0.0, 0.0, 3.0, self.size.height), |c| {
-                c.rounded(bounds, 10.0, Theme::REDLINE_STRIPE);
+        canvas.outline(bounds, radius, 1.0, if redline { t.line_strong } else { t.line });
+        if redline {
+            // Subtle 1 px crimson top rim highlight + crisp 2 px left accent rail.
+            canvas.fill(
+                Rect::new(radius, 0.0, (self.size.width - 2.0 * radius).max(0.0), 1.0),
+                t.bg.mix(Theme::REDLINE_STRIPE, 0.72),
+            );
+            canvas.clipped(Rect::new(0.0, 0.0, 2.0, self.size.height), |c| {
+                c.rounded(bounds, radius, Theme::REDLINE_STRIPE);
             });
         } else {
             canvas.fill(Rect::new(16.0, 0.0, self.size.width - 32.0, 2.0), Theme::REDLINE_STRIPE);
         }
-        canvas.finish(10.0)
+        canvas.finish(radius)
     }
 }
 
@@ -79,25 +96,36 @@ pub(super) fn right(c: &mut Canvas, x: f32, y: f32, text: &str, style: TextStyle
 }
 
 fn rate(c: &mut Canvas, t: &Theme, r: Rect, displayed: f32, real: Option<f32>) {
-    let units = TextStyle::new(Face::ItalicBold, 16.0);
-    let number = TextStyle::new(Face::Bold, 22.0);
-    let label = TextStyle::new(Face::Bold, 13.5);
+    let redline = widgets::is_redline(t);
+    let units = TextStyle::new(Face::ItalicBold, 15.0);
+    let number = TextStyle::new(Face::Bold, 21.0);
+    let label = TextStyle::new(Face::SemiBold, 11.5);
     let digits = |fps: f32| format!("{:.0}", fps.clamp(0.0, 9999.0));
     let real = real.map(digits);
     let side = real.as_ref().map_or(0.0, |value| {
-        measure(value, number) + 5.0 + measure(tr("real FPS"), label)
+        measure(value, number) + 6.0 + measure(tr("real FPS"), label) + if redline { 10.0 } else { 0.0 }
     });
     let available = r.width - 8.0 - side.max(measure("FPS", units));
     let displayed = digits(displayed);
-    let mut style = TextStyle::new(Face::ItalicBlack, 50.0);
+    let mut style = TextStyle::new(Face::ItalicBlack, if redline { 52.0 } else { 50.0 });
     style.size *= (available / measure(&displayed, style)).min(1.0);
     let x = left(c, r.x, r.center().y - 0.5, &displayed, style, t.fg) + 8.0;
     if let Some(value) = real {
-        left(c, x, r.y + 8.5, "FPS", units, t.muted);
-        // Both runs share the baseline of the lower line in the mock.
+        left(c, x, r.y + 8.5, "FPS", units, if redline { t.subtle } else { t.muted });
+        // Both runs share the baseline of the lower line.
         let base = r.bottom() - 6.0;
         let advance = c.text(Point::new(x, base), &value, number, t.fg);
-        c.text(Point::new(x + advance + 5.0, base), tr("real FPS"), label, t.muted);
+        let tag_x = x + advance + 5.0;
+        let tag_text = tr("real FPS");
+        if redline {
+            let tw = measure(tag_text, label) + 8.0;
+            let pill = Rect::new(tag_x, base - 12.0, tw, 15.0);
+            c.rounded(pill, 3.5, t.surface);
+            c.outline(pill, 3.5, 1.0, t.line);
+            left(c, pill.x + 4.0, pill.center().y, tag_text, label, t.muted);
+        } else {
+            c.text(Point::new(tag_x, base), tag_text, label, t.muted);
+        }
     } else {
         left(c, x, r.bottom() - 10.0, "FPS", units, t.muted);
     }
@@ -152,17 +180,33 @@ fn trio(c: &mut Canvas, t: &Theme, r: Rect, lows: Lows) {
     }
 }
 
+fn pressure_colour(t: &Theme, level: u32) -> Rgb {
+    match level {
+        0 => t.ok,
+        1 | 2 => t.warn,
+        _ => if widgets::is_redline(t) { Theme::REDLINE_STRIPE } else { t.danger },
+    }
+}
+
 fn memory(c: &mut Canvas, t: &Theme, r: Rect, vram: &Vram) {
     let y = r.y + ROW / 2.0;
     left(c, r.x, y, tr("VRAM"), LABEL, t.muted);
-    let target = vram.target.filter(|&n| n > 0).unwrap_or(vram.budget);
-    let of = if target > 0 {
-        crate::lang::pick(format!(" of {:.1} GB", gb(target)), || format!(" / {:.1} GB", gb(target)))
+    let mut end = r.right();
+    if let Some(level) = vram.pressure_level {
+        let badge = format!("L{level}");
+        let colour = pressure_colour(t, level);
+        end = right(c, end, y, &badge, VALUE, colour);
+        end = right(c, end, y, " · ", LABEL, t.subtle);
+    }
+    let limit = if vram.budget > 0 { vram.budget } else { vram.target.unwrap_or(0) };
+    let of = if limit > 0 {
+        crate::lang::pick(format!(" of {:.1} GB", gb(limit)), || format!(" / {:.1} GB", gb(limit)))
     } else {
         " GB".into()
     };
-    let end = right(c, r.right(), y, &of, LABEL, t.muted);
-    let colour = if target > 0 && vram.used > target { t.warn } else { t.fg };
+    let end = right(c, end, y, &of, LABEL, t.muted);
+    let warn_limit = vram.target.filter(|&n| n > 0).unwrap_or(limit);
+    let colour = if warn_limit > 0 && vram.used > warn_limit { t.warn } else { t.fg };
     right(c, end, y, &format!("{:.1}", gb(vram.used)), VALUE, colour);
 
     let bar = Rect::new(r.x, r.y + ROW + 6.0, r.width, 8.0);
@@ -215,5 +259,48 @@ mod tests {
         assert_eq!(badge_for("DLSS", 3.99), "DLSS 4x");
         assert_eq!(badge_for("XeSS", 1.6), "XeSS 1.6x");
         assert_eq!(badge_for("", 2.0), "Frame gen 2x");
+    }
+
+    #[test]
+    fn redline_overlay_renders_version_pill_gradient_and_vram_pressure_levels() {
+        let theme = Theme::REDLINE;
+        assert_eq!(pressure_colour(&theme, 0), theme.ok);
+        assert_eq!(pressure_colour(&theme, 1), theme.warn);
+        assert_eq!(pressure_colour(&theme, 2), theme.warn);
+        assert_eq!(pressure_colour(&theme, 3), Theme::REDLINE_STRIPE);
+        assert_eq!(pressure_colour(&theme, 4), Theme::REDLINE_STRIPE);
+
+        for level in [0, 2, 4] {
+            let v = super::super::PerfView {
+                version: "v0.1.4".into(),
+                fps: Some(28.0),
+                frame_ms: Some(35.7),
+                frames_ms: (0..90).map(|i| if i == 40 { 72.0 } else { 33.0 + (i % 5) as f32 }).collect(),
+                frame_generation: Some(FrameGeneration { backend: "XeSS".into(), ratio: 3.0, fps: 84.0 }),
+                render: Some(([1280, 720], [1920, 1080])),
+                lows: Some(Lows { one_percent_ms: 48.0, tenth_percent_ms: 62.0, longest_ms: 72.0 }),
+                full: Some(Box::new(super::super::Full {
+                    vram: Some(Vram {
+                        used: (6.6 * 1_073_741_824.0) as u64,
+                        budget: (6.9 * 1_073_741_824.0) as u64,
+                        target: Some((6.7 * 1_073_741_824.0) as u64),
+                        pressure_level: Some(level),
+                        pools: vec![crate::Pool { name: "Textures".into(), bytes: 1 << 30 }],
+                    }),
+                    ..Default::default()
+                })),
+                ..Default::default()
+            };
+            let pic = v.draw(&theme, 1.0);
+            assert_eq!(pic.corner, 12);
+            // Left racing-crimson rail pixel present on mid-row.
+            let mid = (pic.height / 2) as usize * pic.width as usize;
+            assert_eq!(pic.pixels[mid], Theme::REDLINE_STRIPE.0);
+            // Compact panel respects requested opacity and renders frosted alpha when translucent.
+            let compact = super::super::PerfView { full: None, ..v };
+            let cpic = compact.draw_with_opacity(&theme, 1.0, 88);
+            assert_eq!(cpic.corner, 12);
+            assert!(cpic.alpha[(cpic.height / 2) as usize * cpic.width as usize + 8] < 255);
+        }
     }
 }

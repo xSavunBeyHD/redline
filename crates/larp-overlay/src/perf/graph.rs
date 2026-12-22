@@ -102,8 +102,24 @@ fn caption(c: &mut Canvas, t: &Theme, r: Rect, view: &PerfView) {
     let mut end = r.right() - PAD;
     if view.full.is_none() {
         if let Some(lows) = view.lows {
-            let x = right(c, end, y, &low(lows.one_percent_ms), VALUE, t.fg);
-            end = right(c, x, y, tr("1% low "), LABEL, t.muted) - 10.0;
+            let redline = crate::widgets::is_redline(t);
+            let value_text = low(lows.one_percent_ms);
+            if redline {
+                let tag_style = TextStyle::new(Face::SemiBold, 11.0);
+                let tag = tr("1% low");
+                let vw = crate::text::measure(&value_text, VALUE);
+                let tw = crate::text::measure(tag, tag_style);
+                let pw = tw + 5.0 + vw + 10.0;
+                let pill = Rect::new(end - pw, y - 8.0, pw, 16.0);
+                c.rounded(pill, 3.5, t.surface);
+                c.outline(pill, 3.5, 1.0, t.line);
+                let vx = right(c, pill.right() - 5.0, y, &value_text, VALUE, t.fg);
+                right(c, vx - 4.0, y, tag, tag_style, t.muted);
+                end = pill.x - 8.0;
+            } else {
+                let x = right(c, end, y, &value_text, VALUE, t.fg);
+                end = right(c, x, y, tr("1% low "), LABEL, t.muted) - 10.0;
+            }
         }
         if let Some(ms) = view.frame_ms {
             left(c, start, y, &fit(&format!(" {ms:.1} ms"), VALUE, end - start), VALUE, t.fg);
@@ -154,9 +170,22 @@ pub(super) fn draw(c: &mut Canvas, t: &Theme, r: Rect, view: &PerfView) {
         fill.push(Point::new(plot.right() - inset, plot.bottom()));
         fill.push(Point::new(plot.x + inset, plot.bottom()));
         let line_color = trace_color(t);
-        let fill_mix = if crate::widgets::is_redline(t) { 0.22 } else { 0.2 };
-        c.polygon(&fill, t.panel.mix(line_color, fill_mix));
-        c.line(&points, 1.8, line_color);
+        if crate::widgets::is_redline(t) {
+            // Smooth crimson-to-amber vertical gradient fill in 6 lightweight strips.
+            const BANDS: usize = 6;
+            let band_h = plot.height / BANDS as f32;
+            for i in 0..BANDS {
+                let f = 1.0 - (i as f32 + 0.5) / BANDS as f32; // 1.0 top -> 0.0 bottom
+                let tint = t.warn.mix(line_color, (0.35 + 0.65 * (1.0 - f)).clamp(0.0, 1.0));
+                let mix = 0.05 + 0.25 * f * f;
+                let band = Rect::new(plot.x, plot.y + i as f32 * band_h, plot.width, band_h + 0.5);
+                c.clipped(band, |c| c.polygon(&fill, t.panel.mix(tint, mix)));
+            }
+            c.line(&points, 1.5, line_color);
+        } else {
+            c.polygon(&fill, t.panel.mix(line_color, 0.2));
+            c.line(&points, 1.8, line_color);
+        }
 
         let color = spike_color(t);
         let base = y(threshold);

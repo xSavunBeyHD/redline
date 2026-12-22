@@ -141,6 +141,7 @@ mod tests {
             full: Some(Box::new(Full {
                 cpu: Some(Cpu { own: 40.0, pc: 60.0, busiest_thread: Some(90.0) }),
                 vram: Some(Vram { used: 6 << 30, target: Some(7 << 30), budget: 8 << 30,
+                    pressure_level: Some(1),
                     pools: vec![Pool { name: tr("Textures").into(), bytes: 2 << 30 }] }),
                 pipelines: Pipelines { ready: 10, making: 1, queued: 2 },
                 ..Full::default()

@@ -183,7 +183,7 @@ fn vram() -> Vram {
         ("Streamed", 2662), ("Textures", 1536), ("Geometry", 922),
         ("Ray tracing", 717), ("Copies", 410), ("Other", 307),
     ].into_iter().map(|(name, size)| Pool { name: name.into(), bytes: mb(size) }).collect();
-    Vram { used: pools.iter().map(|p| p.bytes).sum(), target: Some(mb(7373)), budget: mb(8192), pools }
+    Vram { used: pools.iter().map(|p| p.bytes).sum(), target: Some(mb(7373)), budget: mb(8192), pressure_level: Some(0), pools }
 }
 
 // Eight repeatable seconds of frame pacing, including the time spent in hitches.
@@ -215,7 +215,7 @@ fn full() -> Full {
         cpu: Some(Cpu { own: 46.0, pc: 52.0, busiest_thread: Some(71.0) }),
         ram: mb(11469),
         ram_total: mb(32768),
-        vram: Some(Vram { used: pools.iter().map(|p| p.bytes).sum(), target: None, budget: mb(7373), pools }),
+        vram: Some(Vram { used: pools.iter().map(|p| p.bytes).sum(), target: None, budget: mb(7373), pressure_level: Some(1), pools }),
         pipelines: Pipelines { ready: 18_204, ..Default::default() },
         ..Default::default()
     }

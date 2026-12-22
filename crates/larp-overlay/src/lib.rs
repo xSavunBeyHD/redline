@@ -65,6 +65,8 @@ pub struct Vram {
     pub used: u64,
     pub target: Option<u64>,
     pub budget: u64,
+    /// Optional streaming pressure level (`0..=4`) displayed beside the VRAM readout.
+    pub pressure_level: Option<u32>,
     /// What holds it, largest first. Drawn as segments of the bar.
     pub pools: Vec<Pool>,
 }

@@ -221,7 +221,7 @@ mod tests {
                 gpu_percent: Some(f32::NAN),
                 ram: u64::MAX,
                 vram: Some(Vram {
-                    used: u64::MAX, target: Some(1), budget: 0,
+                    used: u64::MAX, target: Some(1), budget: 0, pressure_level: Some(4),
                     pools: vec![Pool { name: long.clone(), bytes: u64::MAX }; 3],
                 }),
                 shared: Some((u64::MAX, 0)),
