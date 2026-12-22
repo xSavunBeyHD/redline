@@ -316,8 +316,8 @@ pub(crate) extern "system" fn wait(
         tick -= 1;
         wait = Duration::ZERO;
     }
-    // Adaptive frame pacer (LARP_FRAME_PACING=0|1, default off; adapted from
-    // @MiB119 / skuza-oss/vodka PR #2566 under GPL-3.0). When the title cannot
+    // Adaptive frame pacer (LARP_FRAME_PACING=0|1, default on; adapted from
+    // @MiB119 / skuza-oss/vodka PR #2566 & 8c2ae10c07 under GPL-3.0). When the title cannot
     // keep its requested interval, hold the blocking flip wait before Present
     // to an even interval the scene keeps, with no catch-up credit.
     let paced = !poll && !origin && crate::framepace::asked();

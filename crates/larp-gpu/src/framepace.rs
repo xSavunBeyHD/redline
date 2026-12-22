@@ -1,5 +1,6 @@
-// Adapted from @MiB119 (skuza-oss/vodka PR #2566, commit a310a04f1606) under GPL-3.0.
-// Opt-in in Redline via LARP_FRAME_PACING=0|1 (default: 0).
+// Adapted from @MiB119 (skuza-oss/vodka PR #2566, commit a310a04f1606) and
+// loading-gap reset from skuza-oss/vodka commit 8c2ae10c07 under GPL-3.0.
+// Enabled by default in Redline via LARP_FRAME_PACING=1 (set 0 to disable).
 
 //! The frame pacer, off by default (`frame_pacing`: settings.ini and F10's Frame pacing row;
 //! `LARP_FRAME_PACING`): where the title cannot keep its own frame interval, its frames are held to one even
@@ -112,9 +113,15 @@ pub fn asked() -> bool {
         0 => {
             static ENV: OnceLock<bool> = OnceLock::new();
             *ENV.get_or_init(|| {
-                let on = std::env::var("LARP_FRAME_PACING").ok().and_then(|v| parse(&v)).unwrap_or(false);
+                let asked = std::env::var("LARP_FRAME_PACING").ok().and_then(|v| parse(&v));
+                let on = asked.unwrap_or(true);
                 if on {
-                    tracing::info!("frame pacer: on (LARP_FRAME_PACING), the title's frame wait is held to an interval the scene keeps");
+                    tracing::info!(
+                        auto = asked.is_none(),
+                        "frame pacer: on (LARP_FRAME_PACING=0 disables), the title's frame wait is held to an interval the scene keeps"
+                    );
+                } else {
+                    tracing::info!("frame pacer: off (LARP_FRAME_PACING=0)");
                 }
                 on
             })
@@ -441,6 +448,16 @@ impl Pacer {
         self.since_look = 0;
     }
 
+    fn reset_adaptation(&mut self) {
+        self.lates = 0;
+        self.quiet = 0;
+        self.since_rise = u32::MAX;
+        self.known_us = 0;
+        self.usual_us = 0;
+        self.edge_usual_us = 0;
+        self.wait = REST;
+    }
+
     /// Not holding, a frame came: holding starts when the frames between looks ask for it.
     fn unheld(&mut self, title_us: u32) {
         self.since_look += 1;
@@ -455,13 +472,7 @@ impl Pacer {
             // The unheld frames' times are those of a chain with nothing ready: not what held ones are told by.
             self.natural.clear();
             self.recent.clear();
-            self.lates = 0;
-            self.quiet = 0;
-            self.since_rise = u32::MAX;
-            self.known_us = 0;
-            self.usual_us = 0;
-            self.edge_usual_us = 0;
-            self.wait = REST;
+            self.reset_adaptation();
             self.stats.started += 1;
             tracing::debug!(interval_us = interval, "frame pacer: the title's frames are held");
         }
@@ -664,28 +675,36 @@ impl Pacer {
         e.target = None;
         let anchor = e.anchor?;
         let since = now.saturating_duration_since(anchor).as_micros() as u64;
-        // A load or a hitch is no frame time and no late frame: it goes at once, and the schedule starts again.
-        let hitch = since > HITCH_US;
-        let between = e.came.replace(now).map(|came| now.saturating_duration_since(came).as_micros() as u64);
-        if !hitch {
-            if e.natural.len() == NATURAL {
-                e.natural.pop_front();
-            }
-            e.natural.push_back(since as u32);
-            e.stats.natural.push(since as u32);
-            if e.between.len() == RUN as usize {
-                e.between.pop_front();
-            }
-            e.between.push_back(between.unwrap_or(since).min(HITCH_US) as u32);
+        // A load or a hitch ends the scene even while learning (skuza-oss/vodka 8c2ae10c07).
+        // Forget both clocks and stale samples so release anchors a fresh window.
+        if since > HITCH_US {
+            e.stop();
+            e.anchor = None;
+            e.went = None;
+            e.came = None;
+            e.natural.clear();
+            e.between.clear();
+            e.since_spike = u32::MAX;
+            e.reset_adaptation();
+            return None;
         }
+        let between = e.came.replace(now).map(|came| now.saturating_duration_since(came).as_micros() as u64);
+        if e.natural.len() == NATURAL {
+            e.natural.pop_front();
+        }
+        e.natural.push_back(since as u32);
+        e.stats.natural.push(since as u32);
+        if e.between.len() == RUN as usize {
+            e.between.pop_front();
+        }
+        e.between.push_back(between.unwrap_or(since).min(HITCH_US) as u32);
         if !holds(e.interval_us, title_us) {
             e.unheld(title_us);
             // Holding starts with the next frame: this one was not measured against the interval.
             return None;
-        } else if !hitch {
-            if !e.held(due(since, e.interval_us).1, title_us) {
-                return None;
-            }
+        }
+        if !e.held(due(since, e.interval_us).1, title_us) {
+            return None;
         }
         let interval = e.interval_us;
         if !holds(interval, title_us) {
@@ -699,7 +718,7 @@ impl Pacer {
             e.stats.held_us += hold;
             e.stats.held_most_us = e.stats.held_most_us.max(hold);
             e.target = Some(anchor + Duration::from_micros(u64::from(interval)));
-        } else if late > LATE_US && !hitch {
+        } else if late > LATE_US {
             e.stats.late += 1;
             e.stats.late_most_us = e.stats.late_most_us.max(late);
         }
@@ -1195,5 +1214,50 @@ mod tests {
         let alternating: Vec<u32> = (0..30).map(|i| if i % 2 == 0 { 17_000 } else { 41_000 }).collect();
         let target = engage(&alternating, 16_667).expect("alternating short/long frames engage");
         assert!(target > 29_000 && target <= MOST_US, "unexpected target {target}");
+    }
+
+    fn cross_loading_gap(active: bool) {
+        let mut pacer = Pacer::NEW;
+        let mut now = Instant::now();
+        let us = Duration::from_micros;
+        pacer.released(now);
+        for _ in 0..GAPS + if active { LOOK as usize } else { 0 } {
+            now += us(60_000);
+            pacer.arrived(now, 16_667);
+            pacer.released(now);
+        }
+        assert_eq!(pacer.gaps.len(), GAPS);
+        assert_eq!(pacer.interval_us, if active { MOST_US } else { 0 });
+        now += us(HITCH_US + 1);
+        assert_eq!(pacer.arrived(now, 16_667), None);
+        assert_eq!((pacer.interval_us, pacer.since_look, pacer.run), (0, 0, 0));
+        assert!(pacer.natural.is_empty() && pacer.between.is_empty() && pacer.recent.is_empty());
+        assert_eq!((pacer.lates, pacer.known_us, pacer.usual_us), (0, 0, 0));
+        now += us(500);
+        pacer.released(now);
+        assert_eq!(pacer.anchor, Some(now));
+        assert!(pacer.gaps.is_empty());
+
+        for _ in 0..GAPS {
+            now += us(20_000);
+            assert_eq!(pacer.arrived(now, 16_667), None);
+            assert_eq!(pacer.interval_us, 0);
+            pacer.released(now);
+        }
+        now += us(20_000);
+        assert_eq!(pacer.arrived(now, 16_667), None);
+        assert_eq!(pacer.interval_us, 20_600);
+        pacer.released(now);
+        assert_eq!(pacer.arrived(now + us(20_000), 16_667), Some(us(600)));
+    }
+
+    #[test]
+    fn loading_gap_releases_active_hold_and_relearns() {
+        cross_loading_gap(true);
+    }
+
+    #[test]
+    fn loading_gap_cannot_engage_from_stale_learning_samples() {
+        cross_loading_gap(false);
     }
 }
