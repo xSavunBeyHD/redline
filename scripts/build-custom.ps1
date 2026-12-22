@@ -12,7 +12,12 @@ param(
     [string]$TargetDir = $env:CARGO_TARGET_DIR,
     [switch]$SkipBuild,
     [switch]$BuildLauncher,
-    [switch]$LauncherOnly
+    [switch]$LauncherOnly,
+    [switch]$PgoGenerate,
+    [string]$PgoDataDir = '',
+    [switch]$PgoMerge,
+    [switch]$PgoMergeOnly,
+    [string]$PgoProfile = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -41,6 +46,59 @@ function Find-Dxc {
         Select-Object -First 1
     if ($command) { return $command.Source }
     throw 'DXC could not be found. Install the Windows or Vulkan SDK, or set DXC to dxc.exe.'
+}
+
+function Find-LlvmProfdata {
+    if ($env:LLVM_PROFDATA) {
+        $command = Get-Command -Name $env:LLVM_PROFDATA -CommandType Application -ErrorAction SilentlyContinue |
+            Select-Object -First 1
+        if (-not $command) { throw "LLVM_PROFDATA points to '$env:LLVM_PROFDATA', which could not be found." }
+        return $command.Source
+    }
+
+    $command = Get-Command -Name llvm-profdata.exe -CommandType Application -ErrorAction SilentlyContinue |
+        Select-Object -First 1
+    if ($command) { return $command.Source }
+
+    $sysroot = (& rustc --print sysroot 2>$null).Trim()
+    $hostLine = (& rustc -vV 2>$null | Select-String '^host:').Line
+    if ($sysroot -and $hostLine) {
+        $hostTriple = $hostLine.Split(':')[1].Trim()
+        $candidate = Join-Path $sysroot "lib\rustlib\$hostTriple\bin\llvm-profdata.exe"
+        if (Test-Path -LiteralPath $candidate -PathType Leaf) { return $candidate }
+    }
+
+    foreach ($candidate in @(
+        'C:\Program Files\LLVM\bin\llvm-profdata.exe',
+        'C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Tools\Llvm\x64\bin\llvm-profdata.exe',
+        'C:\Program Files\Microsoft Visual Studio\2022\BuildTools\VC\Tools\Llvm\x64\bin\llvm-profdata.exe'
+    )) {
+        if (Test-Path -LiteralPath $candidate -PathType Leaf) { return $candidate }
+    }
+
+    throw 'llvm-profdata.exe could not be found. Run: rustup component add llvm-tools (or install LLVM / set LLVM_PROFDATA).'
+}
+
+function Invoke-PgoMerge([string]$RawDir, [string]$OutProfile) {
+    $profdata = Find-LlvmProfdata
+    if (-not (Test-Path -LiteralPath $RawDir -PathType Container)) {
+        throw "PGO raw data directory '$RawDir' does not exist. Run the -PgoGenerate build first and exit the game cleanly."
+    }
+    $rawFiles = @(Get-ChildItem -LiteralPath $RawDir -Filter '*.profraw' -File -ErrorAction SilentlyContinue)
+    if ($rawFiles.Count -eq 0) {
+        throw "No .profraw files found in '$RawDir'. Play 3-5 minutes with the -PgoGenerate build and close the game cleanly."
+    }
+    $profileParent = Split-Path -Parent $OutProfile
+    if ($profileParent) {
+        New-Item -ItemType Directory -Force -Path $profileParent | Out-Null
+    }
+    Write-Host "Using llvm-profdata: $profdata"
+    Write-Host "Merging $($rawFiles.Count) .profraw file(s) from '$RawDir' -> '$OutProfile'"
+    $rawPaths = @($rawFiles | ForEach-Object { $_.FullName })
+    & $profdata merge -o $OutProfile @rawPaths
+    if ($LASTEXITCODE -ne 0) { throw "llvm-profdata merge failed with exit code $LASTEXITCODE." }
+    $info = Get-Item -LiteralPath $OutProfile
+    Write-Host "Merged PGO profile: $OutProfile ($($info.Length) bytes)"
 }
 
 function Invoke-Build([string]$Dir, [hashtable]$Env, [scriptblock]$Command) {
@@ -77,6 +135,43 @@ if ($forbidden -contains $outLeaf) {
 $targetTriple = 'x86_64-pc-windows-msvc'
 $builtExe = Join-Path $TargetDir "$targetTriple\release\vodka.exe"
 
+if (-not $PgoDataDir) { $PgoDataDir = Join-Path $OutDir 'pgo-data' }
+$PgoDataDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($PgoDataDir)
+if ($PgoMergeOnly) { $PgoMerge = $true }
+$usePgo = [bool]$PgoProfile -or ($PgoMerge -and -not $PgoMergeOnly)
+if ($PgoGenerate -and $usePgo) {
+    throw 'Cannot combine -PgoGenerate with -PgoProfile or -PgoMerge.'
+}
+if ($PgoGenerate -and $PgoMergeOnly) {
+    throw 'Cannot combine -PgoGenerate with -PgoMergeOnly.'
+}
+if ($PgoMerge -and -not $PgoProfile) {
+    $PgoProfile = Join-Path $PgoDataDir 'redline.profdata'
+}
+if ($PgoProfile) {
+    $PgoProfile = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($PgoProfile)
+}
+if ($PgoMerge) {
+    Invoke-PgoMerge -RawDir $PgoDataDir -OutProfile $PgoProfile
+    if ($PgoMergeOnly) { exit 0 }
+}
+
+$rustFlags = '-C target-cpu=x86-64-v3'
+$pgoMode = 'off'
+if ($PgoGenerate) {
+    New-Item -ItemType Directory -Force -Path $PgoDataDir | Out-Null
+    $pgoGenPath = $PgoDataDir.Replace('\', '/')
+    $rustFlags = "-C target-cpu=x86-64-v3 -C profile-generate=$pgoGenPath -C llvm-args=-vp-counters-per-site=4"
+    $pgoMode = "generate ($PgoDataDir)"
+} elseif ($usePgo) {
+    if (-not (Test-Path -LiteralPath $PgoProfile -PathType Leaf)) {
+        throw "PGO profile not found at '$PgoProfile'. Pass -PgoMerge or run -PgoMergeOnly first."
+    }
+    $pgoUsePath = $PgoProfile.Replace('\', '/')
+    $rustFlags = "-C target-cpu=x86-64-v3 -C profile-use=$pgoUsePath -C llvm-args=-pgo-warn-missing-function"
+    $pgoMode = "use ($PgoProfile)"
+}
+
 $destExe = Join-Path $OutDir $ExeName
 $commit = (& git -C $repo rev-parse HEAD 2>$null)
 $buildId = $null
@@ -100,11 +195,11 @@ if (-not $SkipBuild -and -not $LauncherOnly) {
     & $dxc -help | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "DXC failed to start at '$dxc'." }
     Write-Host "Using DXC: $dxc"
-    Write-Host "Building larp (x86-64-v3, fat LTO, cgu=1), build ID: $buildId"
+    Write-Host "Building larp (x86-64-v3, fat LTO, cgu=1, pgo=$pgoMode), build ID: $buildId"
 
     Invoke-Build $repo @{
         DXC = $dxc
-        RUSTFLAGS = '-C target-cpu=x86-64-v3'
+        RUSTFLAGS = $rustFlags
         CARGO_ENCODED_RUSTFLAGS = $null
         CARGO_TARGET_DIR = $TargetDir
         CARGO_PROFILE_RELEASE_LTO = 'fat'
@@ -267,7 +362,12 @@ $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $destExe).Hash.ToLowerInvar
 Write-Host "Deployed: $destExe ($($info.Length) bytes)"
 Write-Host "SHA-256 : $hash"
 Write-Host "Build ID: $buildId"
+Write-Host "PGO Mode: $pgoMode"
 Write-Host "Launcher: $(Join-Path $OutDir 'play-redline.ps1')"
+if ($PgoGenerate) {
+    Write-Host "Next    : Play 3-5 min with play-redline.ps1 and exit cleanly to write .profraw into '$PgoDataDir'."
+    Write-Host "          Then run: scripts\build-custom.ps1 -PgoMerge"
+}
 
 if ($BuildLauncher -or $LauncherOnly) {
     $launcherDir = Join-Path $repo 'launcher'
