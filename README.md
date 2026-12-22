@@ -4,7 +4,7 @@
 
 <br />
 
-[![Release](https://img.shields.io/badge/release-v0.1.3-FF3B30?style=flat-square)](https://github.com/xSavunBeyHD/redline/releases/tag/v0.1.3)
+[![Release](https://img.shields.io/badge/release-v0.1.4-FF3B30?style=flat-square)](https://github.com/xSavunBeyHD/redline/releases/tag/v0.1.4)
 [![Platform](https://img.shields.io/badge/platform-Windows%20x64-1A1F2B?style=flat-square&logo=windows&logoColor=F4F6FA)](#quick-start)
 [![GPU](https://img.shields.io/badge/tuned%20for-AMD%20RDNA%202%2F3%20%2F%208%20GB-E11D48?style=flat-square&logo=amd&logoColor=white)](#what-makes-redline-different)
 [![License](https://img.shields.io/badge/license-GPL--3.0--or--later-252B3B?style=flat-square)](LICENSE)
@@ -25,7 +25,7 @@ Standard 8 GB VRAM builds quickly overflow Windows' ~6.8–7.0 GB D3D12 budget o
 
 Tested at `1920×1080`, `series-s` profile, `texture_detail=full`, `StreamBudget=2000 MiB`, Windows 11 x64:
 
-| Metric | Initial Baseline (`vodka-rdna` defaults) | **Redline `v0.1.2` / `v0.1.3`** | Improvement |
+| Metric | Initial Baseline (`vodka-rdna` defaults) | **Redline `v0.1.2` – `v0.1.4`** | Improvement |
 | :--- | :---: | :---: | :---: |
 | **`AliasPool` VRAM** | `1,433 MB` | **`481 MB`** | **`−952 MB` (`−66%`)** |
 | **`RayTracing` Pool VRAM** | `692 MB` peak *(avg `542 MB`, `v0.1.1`)* | **`314–439 MB`** *(balanced; `304–416 MB` in steady run)* | **`−253` to `−378 MB` vs peak** |
@@ -57,7 +57,7 @@ Tested at `1920×1080`, `series-s` profile, `texture_detail=full`, `StreamBudget
 Built in obsidian (`#0C0F14` / `#131720` / `#161B26`) and racing crimson (`#FF3B30` / `#E11D48`) with zero impact on shader caches:
 
 - **F10 Settings Menu:** Modern **left vertical category rail**, rounded **`#161B26` card groups**, compact `REDLINE` header wordmark with a live **`RDNA 2 · FPS · GB`** status badge, footer shortcut strip (`F10 Menü · F9 Perf · F11 FG`), and zero-cost D3D12 **~165 ms ease-out fade + slide** open/close animation with `dt`-clamped active-tab indicator glides.
-- **F9 Performance Panel:** Compact rounded card with a **3 px `#FF3B30` left accent rail**, **live heat-ramped VRAM bar** (emerald → amber → `#FF3B30` as usage approaches budget), **`#FF3B30` frametime sparkline** with high-contrast amber hitch spikes, and `1% low` readouts.
+- **F9 Performance Panel:** Compact frosted obsidian rounded card with a **3 px `#FF3B30` left accent rail**, subtle top/left hairline highlight, automatic **`v0.1.4` version pill** (derived from build metadata), **live heat-ramped VRAM bar** with `used / budget GB · L<level>` readout, smoother gradient **`#FF3B30`→amber frametime sparkline**, and cleanly aligned `real FPS` / `1% low` badges.
 - **Startup Corner Toast:** Minimal 2.5-second corner notification displaying live runtime flags (e.g. `REDLINE · RDNA 2 · Tiled Alias ON · F10 Ayarlar`) with smooth fade-in/out.
 
 ---
@@ -65,10 +65,10 @@ Built in obsidian (`#0C0F14` / `#131720` / `#161B26`) and racing crimson (`#FF3B
 ## Quick Start
 
 1. **Update your AMD Adrenalin driver** to a current release.
-2. **Download** `Redline-v0.1.3-win64.zip` and `SHA256SUMS.txt` from the [v0.1.3 Release](https://github.com/xSavunBeyHD/redline/releases/tag/v0.1.3).
+2. **Download** `Redline-v0.1.4-win64.zip` and `SHA256SUMS.txt` from the [v0.1.4 Release](https://github.com/xSavunBeyHD/redline/releases/tag/v0.1.4).
 3. **Verify the checksum** (PowerShell):
    ```powershell
-   Get-FileHash -Algorithm SHA256 .\Redline-v0.1.3-win64.zip
+   Get-FileHash -Algorithm SHA256 .\Redline-v0.1.4-win64.zip
    Get-Content .\SHA256SUMS.txt
    ```
 4. **Extract** to a standalone folder outside your game directory (e.g. `D:\Redline`).
@@ -91,7 +91,7 @@ Built in obsidian (`#0C0F14` / `#131720` / `#161B26`) and racing crimson (`#FF3B
    # Save a diagnostic log to logs\redline-<timestamp>.log
    powershell -ExecutionPolicy Bypass -File .\play-redline.ps1 -Diagnose
    ```
-   > On first start, `scripts\get-runtimes.ps1` downloads the D3D12 runtime, AMD FidelityFX, optional Intel XeSS, and replacement shaders **pinned to clean `skuza-oss/vodka v0.8.1`** (verified against pinned SHA-256 hashes — `v0.9.0`'s shaders are intentionally avoided because they caused horizontal 16×16 shadow stripes on AMD RDNA 2). Subsequent launches remember your game path in `play-redline.txt` and keep saves/caches isolated in `data\` and `cache\`.
+   > **Upstream HTTP 451 / Local Shader Note:** The upstream `skuza-oss/vodka` GitHub release hosting the pinned `v0.8.1` shader archive may return **HTTP 451 (Unavailable For Legal Reasons)**. Both `redline-launcher.exe` and `scripts\get-runtimes.ps1` are now **local-first**: if your existing `shader-replace\` folder passes SHA-256 verification (`shader-pack-manifest.json` or `scripts\shader-pack.sha256`), Redline continues without hitting the network. If you are installing fresh and have your own backup of the pinned `v0.8.1` `vodka-win64.zip` or extracted `shader-replace\` folder, set `LARP_SHADER_ARCHIVE_PATH` (or pass `-ShaderArchivePath` to `scripts\get-runtimes.ps1`). An optional HTTPS-only `LARP_SHADER_URL` (`-ShaderUrl`) override is also supported, and every file is strictly verified against the pinned `v0.8.1` SHA-256 hashes. `v0.9.0`'s shaders are intentionally avoided because they caused horizontal 16×16 shadow stripes on AMD RDNA 2. Subsequent launches remember your game path in `play-redline.txt` and keep saves/caches isolated in `data\` and `cache\`.
 
 ### Key Controls
 

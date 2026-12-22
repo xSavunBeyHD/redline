@@ -281,7 +281,7 @@ function renderPlayDashboard(): string {
         <div class="rl-hero-kicker">
           <span class="rl-pill rl-pill-${ready ? 'ok' : 'warn'}"><span class="rl-dot"></span>${esc(ready ? t('Ready to play') : firstRunPlayHint())}</span>
           <span class="rl-pill rl-pill-arch">${esc(archTag)}</span>
-          <span class="rl-pill rl-pill-muted">v0.1.3</span>
+          <span class="rl-pill rl-pill-muted">v0.1.4</span>
         </div>
         <h1 class="rl-hero-title">${esc(gpu)}</h1>
         <p class="rl-hero-sub">${esc(summary)}</p>
