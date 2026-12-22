@@ -21,7 +21,12 @@ const NR_DLL: &str = "nvngx_dlssnr.dll";
 const NR_ARCHIVE_SIZE: u64 = 745_405_590;
 const NR_MAX_MEMBER: u64 = 276_162_560;
 
+const OG_VODKA_PINNED_TAG: &str = "v0.8.1";
+const OG_VODKA_PINNED_ZIP_SHA256: &str =
+    "e12bd35aa927ef22825e6ae130b85f83de66baf06bf6e869c755f0d3662de040";
+#[cfg_attr(not(test), allow(dead_code))]
 const OG_VODKA_GITHUB_API: &str = "https://api.github.com/repos/skuza-oss/vodka/releases/latest";
+#[cfg_attr(not(test), allow(dead_code))]
 const OG_VODKA_LATEST_PAGE: &str = "https://github.com/skuza-oss/vodka/releases/latest";
 const OG_VODKA_TAG_PAGE: &str = "https://github.com/skuza-oss/vodka/releases/tag/";
 const OG_VODKA_DOWNLOADS: &str = "https://github.com/skuza-oss/vodka/releases/download";
@@ -1226,6 +1231,7 @@ fn manifest_files_verified(dir: &Path, manifest: &ShaderManifest) -> bool {
         })
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 fn fetch_og_release(client: &reqwest::blocking::Client) -> Result<(OgRelease, &'static str)> {
     let mut errors = Vec::new();
     for (source, url) in [("GitHub", OG_VODKA_GITHUB_API)] {
@@ -1530,9 +1536,10 @@ pub fn install_nr(root: &Path, mut on_progress: impl FnMut(&str, u64, Option<u64
     Ok(())
 }
 
-/// Checks the latest release on OG VODKA (`skuza-oss/vodka` on GitHub)
-/// and updates `root/shader-replace/` if a newer release is published or any
-/// local shader file is missing or modified.
+/// Syncs the pinned clean `skuza-oss/vodka` `v0.8.1` shader pack (verified by
+/// SHA-256) into `root/shader-replace/`. Never pulls unpinned `releases/latest`
+/// automatically because `v0.9.0`'s shaders introduced horizontal 16x16 shadow
+/// stripes on AMD RDNA 2.
 pub fn sync_latest_shaders(
     root: &Path,
     mut on_progress: impl FnMut(&str, u64, Option<u64>),
@@ -1548,45 +1555,18 @@ pub fn sync_latest_shaders(
             crate::updater::CURRENT_VERSION
         ))
         .build()?;
+    let tag = OG_VODKA_PINNED_TAG.to_owned();
+    let zip_url = format!("{OG_VODKA_DOWNLOADS}/{tag}/{OG_VODKA_ZIP_ASSET}");
+    let expected_sha = OG_VODKA_PINNED_ZIP_SHA256.to_owned();
     on_progress(
-        "Checking latest upstream shaders (skuza-oss/vodka)…",
+        "Checking pinned upstream v0.8.1 shaders (skuza-oss/vodka)…",
         0,
         None,
     );
-    let (release, source) = fetch_og_release(&client)?;
-    check_cancel()?;
-    let tag = release.tag_name.trim().to_owned();
-    let zip_asset = release
-        .assets
-        .iter()
-        .find(|a| a.name.eq_ignore_ascii_case(OG_VODKA_ZIP_ASSET))
-        .ok_or_else(|| anyhow!("Upstream shader pack {tag} ({source}) has no {OG_VODKA_ZIP_ASSET} asset"))?;
-    let sums_asset = release
-        .assets
-        .iter()
-        .find(|a| a.name.eq_ignore_ascii_case(OG_VODKA_SUMS_ASSET))
-        .ok_or_else(|| anyhow!("Upstream shader pack {tag} ({source}) has no {OG_VODKA_SUMS_ASSET} asset"))?;
     ensure!(
-        allowed_shader_url(&zip_asset.browser_download_url),
+        allowed_shader_url(&zip_url),
         "Refusing untrusted upstream shader archive URL"
     );
-    ensure!(
-        allowed_shader_url(&sums_asset.browser_download_url),
-        "Refusing untrusted upstream shader checksums URL"
-    );
-
-    let sums_text = client
-        .get(&sums_asset.browser_download_url)
-        .send()
-        .context("Fetching upstream shader SHA256SUMS.txt")?
-        .error_for_status()
-        .context("Fetching upstream shader SHA256SUMS.txt")?
-        .text()
-        .context("Reading upstream shader SHA256SUMS.txt")?;
-    check_cancel()?;
-    let expected_sha = parse_checksum(&sums_text, OG_VODKA_ZIP_ASSET).ok_or_else(|| {
-        anyhow!("Upstream shader pack {tag} SHA256SUMS.txt did not list {OG_VODKA_ZIP_ASSET}")
-    })?;
 
     let dir = root.join("shader-replace");
     let previous = read_shader_manifest(root);
@@ -1604,11 +1584,11 @@ pub fn sync_latest_shaders(
     let made = !dir.exists();
     fs::create_dir_all(&dir)?;
     let result = (|| {
-        let label = format!("Downloading upstream {tag} shaders");
+        let label = format!("Downloading pinned upstream {tag} shaders");
         let archive = download_stream(
             &client,
             &dir,
-            &zip_asset.browser_download_url,
+            &zip_url,
             &label,
             &mut on_progress,
             &check_cancel,

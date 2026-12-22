@@ -51,9 +51,9 @@ $shaderFiles = @(if (Test-Path -LiteralPath $shaderPack -PathType Leaf) {
 })
 $runtimes = @{
     Shaders = @{
-        Label = 'VODKA replacement shaders (latest, from skuza-oss/vodka)'
+        Label = 'VODKA replacement shaders (pinned v0.8.1, from skuza-oss/vodka)'
         Folder = 'shader-replace'
-        LatestOgVodka = $true
+        PinnedOgVodka = $true
         Files = $shaderFiles
     }
     D3D12 = @{
@@ -194,54 +194,24 @@ function Save-UpstreamFile {
     }
 }
 
-function Get-LatestOgVodkaRelease {
-    $endpoints = @(
-        @{ Name = 'GitHub'; Url = 'https://api.github.com/repos/skuza-oss/vodka/releases/latest' }
-    )
-    $headers = @{ 'User-Agent' = 'VODKA-Launcher/latest'; 'Accept' = 'application/vnd.github+json' }
-    $errors = @()
-    foreach ($ep in $endpoints) {
-        try {
-            $rel = Invoke-RestMethod -Uri $ep.Url -Headers $headers -TimeoutSec 15
-            if ($rel -and $rel.tag_name) { return $rel }
-            $errors += "$($ep.Name): missing tag_name"
-        } catch {
-            $errors += "$($ep.Name): $($_.Exception.Message)"
-        }
-    }
-    throw "Could not query latest OG VODKA release (skuza-oss/vodka): $($errors -join '; ')"
-}
+# Pinned clean upstream shader pack (skuza-oss/vodka v0.8.1).
+# v0.9.0's updated shader-replace/*.dxil introduced horizontal 16x16 shadow/tile
+# stripes on AMD RDNA 2; never pull unpinned releases/latest automatically.
+$OgVodkaPinnedTag = 'v0.8.1'
+$OgVodkaPinnedZipUrl = 'https://github.com/skuza-oss/vodka/releases/download/v0.8.1/vodka-win64.zip'
+$OgVodkaPinnedZipSha256 = 'e12bd35aa927ef22825e6ae130b85f83de66baf06bf6e869c755f0d3662de040'
 
-function Sync-LatestOgVodkaShaders {
+function Sync-PinnedOgVodkaShaders {
     param([string]$DestRoot, [string]$Folder, [array]$FallbackFiles)
 
-    $rel = Get-LatestOgVodkaRelease
-    $tag = "$($rel.tag_name)".Trim()
-    $zipAsset = $rel.assets | Where-Object { $_.name -ieq 'vodka-win64.zip' } | Select-Object -First 1
-    $sumAsset = $rel.assets | Where-Object { $_.name -ieq 'SHA256SUMS.txt' } | Select-Object -First 1
-    if (-not $zipAsset -or -not $sumAsset) {
-        throw "OG VODKA $tag release is missing vodka-win64.zip or SHA256SUMS.txt."
-    }
+    $tag = $OgVodkaPinnedTag
+    $zipUrl = $OgVodkaPinnedZipUrl
+    $expectedZipSha = $OgVodkaPinnedZipSha256
     $trustedHosts = @('github.com', 'api.github.com', 'objects.githubusercontent.com', 'release-assets.githubusercontent.com', 'codeload.github.com')
-    foreach ($u in @($zipAsset.browser_download_url, $sumAsset.browser_download_url)) {
-        $parsed = [Uri]$u
-        if ($parsed.Scheme -ne 'https' -or $trustedHosts -notcontains $parsed.Host.ToLowerInvariant()) {
-            throw "Refusing untrusted OG VODKA download URL: $u"
-        }
+    $parsed = [Uri]$zipUrl
+    if ($parsed.Scheme -ne 'https' -or $trustedHosts -notcontains $parsed.Host.ToLowerInvariant()) {
+        throw "Refusing untrusted OG VODKA download URL: $zipUrl"
     }
-
-    $sumsText = Invoke-RestMethod -Uri $sumAsset.browser_download_url -Headers @{ 'User-Agent' = 'VODKA-Launcher/latest' } -TimeoutSec 15
-    $expectedZipSha = $null
-    foreach ($line in ("$sumsText" -split "`r?`n")) {
-        $trimmed = $line.Trim()
-        if (-not $trimmed -or $trimmed.StartsWith('#')) { continue }
-        $parts = $trimmed -split '\s+', 2
-        if ($parts.Count -eq 2 -and $parts[0] -match '^[0-9A-Fa-f]{64}$' -and $parts[1].TrimStart('*') -ieq 'vodka-win64.zip') {
-            $expectedZipSha = $parts[0].ToLowerInvariant()
-            break
-        }
-    }
-    if (-not $expectedZipSha) { throw "OG VODKA $tag SHA256SUMS.txt did not list vodka-win64.zip." }
 
     $manifestPath = Join-Path $DestRoot 'shader-pack-manifest.json'
     $prevManifest = $null
@@ -271,7 +241,7 @@ function Sync-LatestOgVodkaShaders {
         New-Item -ItemType Directory -Path $stage | Out-Null
         Write-Host "Downloading OG VODKA $tag replacement shaders..."
         $archive = Join-Path $stage 'archive.part'
-        Save-UpstreamFile $zipAsset.browser_download_url $archive
+        Save-UpstreamFile $zipUrl $archive
         $problem = Get-VerificationError $archive $expectedZipSha $null
         if ($problem) { throw "OG VODKA $tag archive failed verification: $problem." }
 
@@ -354,8 +324,8 @@ try {
     foreach ($component in ($Components | Select-Object -Unique)) {
         $runtime = $runtimes[$component]
         $folder = if ($runtime.Folder) { Join-Path $Destination $runtime.Folder } else { $Destination }
-        if ($runtime.LatestOgVodka) {
-            Sync-LatestOgVodkaShaders -DestRoot $Destination -Folder $folder -FallbackFiles $runtime.Files
+        if ($runtime.PinnedOgVodka) {
+            Sync-PinnedOgVodkaShaders -DestRoot $Destination -Folder $folder -FallbackFiles $runtime.Files
             continue
         }
         if (-not $runtime.Files) { throw "$($runtime.Label): no file list (shader-pack.sha256 is missing beside this script)." }
