@@ -161,7 +161,7 @@ $pgoMode = 'off'
 if ($PgoGenerate) {
     New-Item -ItemType Directory -Force -Path $PgoDataDir | Out-Null
     $pgoGenPath = $PgoDataDir.Replace('\', '/')
-    $rustFlags = "-C target-cpu=x86-64-v3 -C profile-generate=$pgoGenPath -C llvm-args=-vp-counters-per-site=4"
+    $rustFlags = "-C target-cpu=x86-64-v3 -C profile-generate=$pgoGenPath -C llvm-args=-vp-counters-per-site=4 --cfg pgo_generate"
     $pgoMode = "generate ($PgoDataDir)"
 } elseif ($usePgo) {
     if (-not (Test-Path -LiteralPath $PgoProfile -PathType Leaf)) {
