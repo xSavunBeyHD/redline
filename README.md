@@ -151,5 +151,6 @@ cargo test --locked -p larp-gpu --lib -- overlay:: poolheap:: cardmem::tests
 - **Upstream Attribution:**
   - Built directly upon [**VGLALALA/vodka-rdna**](https://github.com/VGLALALA/vodka-rdna) (AMD RDNA compatibility work & shader fixes).
   - Derived from [**skuza-oss/vodka**](https://github.com/skuza-oss/vodka) and the upstream `larp` Xbox Series compatibility runtime.
+  - Prebuilt BLAS compaction (`LARP_RT_COMPACT_PREBUILT`) adapted from [**JCLDEVER/vodka-radeon**](https://github.com/JCLDEVER/vodka-radeon) (`1d572cb`) and `ka1qux`'s Clancy (`0d66ded8f507`) under GPL-3.0.
 - **No Proprietary Content:** Release packages contain **zero** game assets, keys, saves, caches, logs, mods, `D3D12\`, `fsr\`, `xess\`, or `SDL3.dll` binaries. Runtime SDKs and shader replacements are fetched on demand from their original publishers by `scripts\get-runtimes.ps1`.
 - Internal crate names and `LARP_*` environment variables are intentionally preserved for clean upstream merge compatibility.
