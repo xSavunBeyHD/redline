@@ -4,9 +4,9 @@
 
 <br />
 
-[![Release](https://img.shields.io/badge/release-v0.1.1-FF3B30?style=flat-square)](https://github.com/xSavunBeyHD/redline/releases/tag/v0.1.1)
+[![Release](https://img.shields.io/badge/release-v0.1.2-FF3B30?style=flat-square)](https://github.com/xSavunBeyHD/redline/releases/tag/v0.1.2)
 [![Platform](https://img.shields.io/badge/platform-Windows%20x64-1A1F2B?style=flat-square&logo=windows&logoColor=F4F6FA)](#quick-start)
-[![GPU](https://img.shields.io/badge/tuned%20for-AMD%20RDNA%202%20%2F%208%20GB-E11D48?style=flat-square&logo=amd&logoColor=white)](#what-makes-redline-different)
+[![GPU](https://img.shields.io/badge/tuned%20for-AMD%20RDNA%202%2F3%20%2F%208%20GB-E11D48?style=flat-square&logo=amd&logoColor=white)](#what-makes-redline-different)
 [![License](https://img.shields.io/badge/license-GPL--3.0--or--later-252B3B?style=flat-square)](LICENSE)
 
 **An independent Windows compatibility runtime forked from [`VGLALALA/vodka-rdna`](https://github.com/VGLALALA/vodka-rdna) and [`skuza-oss/vodka`](https://github.com/skuza-oss/vodka), engineered specifically to make AMD RDNA 2 / 8 GB VRAM cards (RX 6600 class) run cleanly inside the OS memory budget with full near-texture detail.**
@@ -25,19 +25,24 @@ Standard 8 GB VRAM builds quickly overflow Windows' ~6.8–7.0 GB D3D12 budget o
 
 Tested at `1920×1080`, `series-s` profile, `texture_detail=full`, `StreamBudget=2000 MiB`, Windows 11 x64:
 
-| Metric | Initial Baseline (`vodka-rdna` defaults) | **Redline `v0.1.0` / `v0.1.1`** | Improvement |
+| Metric | Initial Baseline (`vodka-rdna` defaults) | **Redline `v0.1.2`** | Improvement |
 | :--- | :---: | :---: | :---: |
-| **`AliasPool` VRAM** | `1,433 MB` | **`488 MB`** | **`−945 MB` (`−66%`)** |
-| **Peak / Avg In-Game VRAM** | `8,107 / 7,500 MB` *(over `7,041 MB` budget)* | **`6,830 / 6,461–6,673 MB`** *(7,070 MB max)* | **Fits inside OS budget** |
-| **Streaming Pressure** | `level=4` *(near mips dropped)* | **`level=1–2`** *(near mips intact)* | **Full near-texture detail** |
-| **Base Frame Time / FPS** | `47.3 ms` *(~21.1 FPS)* | **`33.5–36.0 ms` (best `30.0 ms` / `33.3 FPS`)** | **Up to `+58%` real FPS** |
-| **Frame Generation** | FSR `2x` *(~66 MB FG VRAM)* | **XeSS `3x`: `73.4 FPS` avg / `96.2 FPS` peak** | **`0` stutters >100 ms in steady state** |
-| **Stability** | `0` crashes | **`0` crashes · `0 ERROR` · `0 OVERLAY_WARN`** | **Stable (`pipeline_refused=344` known)** |
+| **`AliasPool` VRAM** | `1,433 MB` | **`481 MB`** | **`−952 MB` (`−66%`)** |
+| **`RayTracing` Pool VRAM** | `692 MB` peak *(avg `542 MB`, `v0.1.1`)* | **`314–439 MB`** *(balanced; `304–416 MB` in steady run)* | **`−253` to `−378 MB` vs peak** |
+| **Peak / Avg In-Game VRAM** | `8,107 / 7,500 MB` *(over `7,041 MB` budget)* | **`6,458–6,701 MB`** *(balanced, `budget 6,972–7,049 MB`)* | **Fits cleanly inside OS budget** |
+| **Streaming Pressure** | `level=4` *(near mips dropped)* | **`level=0`** *(steady drive, `no_room=0`)* | **Full near-texture detail** |
+| **Base Frame Time / FPS** | `47.3 ms` *(~21.1 FPS)* | **`30.4 ms` median (`32.9 FPS` real)** | **`+56%` real FPS** |
+| **Frame Generation** | FSR `2x` *(~66 MB FG VRAM)* | **XeSS `2x` avg `60.9` / max `68.6 FPS`; `3x` up to `96.2 FPS`** | **`0` stutters >100 ms in steady state** |
+| **Stability** | `0` crashes | **`0` crashes · `0 ERROR` · `0 OVERLAY_WARN` · `0 HITCH`** | **Clean (`fd93a58` verified)** |
 
-### Key RDNA 2 / 8 GB Tuning Changes
+### Key RDNA 2 / RDNA 3 (8 GB) Tuning Changes
 
-- **Tiled Alias Pool on AMD RDNA 2 Windows (`LARP_ALIAS_TILED_AMD=1` default):** Enables 64 KiB reserved/tiled aliasing on Tier 2+ AMD Windows adapters, dropping `AliasPool` from `660 MB → 488 MB` with clean shoreline and shadow rendering (`0` to revert to placed heaps).
-- **Alias Overlap Limit Disabled on Tight RDNA 2 Budgets (`LARP_ALIAS_OVERLAP_LIMIT=0` default):** Cuts `AliasPool` from `1,433 MB → 660 MB` on 8 GB RDNA 2 cards.
+- **RDNA 3 (`RX 7600`, 8 GB) Tight-Budget Defaults:** Extends `LARP_ALIAS_TILED_AMD`, `LARP_ALIAS_OVERLAP_LIMIT=0`, `LARP_SMART_TRIM`, and `LARP_VIEW_RESIDENCY` auto defaults to `host_is_rdna2_or_3()`. (RDNA 2 RT build cap `4` / `LARP_RT_STAGE_POST_BUILD` remains RDNA 2-specific.)
+- **Prebuilt BLAS Compaction on RDNA 2/3 (`LARP_RT_COMPACT_PREBUILT=1` default, RDNA 4 OFF):** Adapts prebuilt static BLAS compaction from `JCLDEVER/vodka-radeon` (`1d572cb`) and `ka1qux`'s Clancy (`0d66ded8f507`), cutting `RayTracing` pool VRAM by **`253–378 MB`** vs the `v0.1.1` `692 MB` peak on RX 6600. Strictly disabled by default on RDNA 4 (`RX 9000`) and Wine. Includes deferred GPU lease retirement (`crate::host::retire`) and in-flight duplicate-copy prevention (`s.compactable = false` with restore on unsubmitted list drop).
+- **Faster Empty Card Heap Trim Under Pressure:** Lowers empty card heap idle threshold from `1000 → 250 ms` and trim sweep interval from `1000 → 250 ms` while `used > budget`, keeping up to `4` empty heaps per pass (list buffer `1000 ms` floor preserved), and reports `streamed_free_mb` / `heaps_free_mb` in `card memory summary`.
+- **Zero Shader Cache Rebuild:** None of the `v0.1.2` engine patches touch `crates/larp-shader` or `DxcCache` keys.
+- **Tiled Alias Pool on AMD RDNA 2/3 Windows (`LARP_ALIAS_TILED_AMD=1` default):** Enables 64 KiB reserved/tiled aliasing on Tier 2+ AMD Windows adapters, dropping `AliasPool` from `660 MB → 481 MB` with clean shoreline and shadow rendering (`0` to revert to placed heaps).
+- **Alias Overlap Limit Disabled on Tight RDNA 2/3 Budgets (`LARP_ALIAS_OVERLAP_LIMIT=0` default):** Cuts `AliasPool` from `1,433 MB → 660 MB` on 8 GB RDNA 2/3 cards.
 - **Smart Trim & View Residency Defaults:** Automatically enabled on RDNA 2 + tight-budget GPUs (`< 10 GiB` cards also start `BLOCK_STREAMING` at 64 MiB instead of 128 MiB via `LARP_TEX_BLOCK_MB`).
 - **Ray Tracing Build Cap & Staging (`LARP_RT_STAGE_POST_BUILD=1`):** Caps concurrent RT builds at `4` on RDNA 2 to reduce frame spikes.
 - **Descriptor Reader Bounded Yield (`LARP_DESC_READ_YIELD=1`):** Reduces CPU busy-spin contention before parking.
@@ -60,10 +65,10 @@ Built in obsidian (`#0C0F14` / `#131720` / `#161B26`) and racing crimson (`#FF3B
 ## Quick Start
 
 1. **Update your AMD Adrenalin driver** to a current release.
-2. **Download** `Redline-v0.1.1-win64.zip` and `SHA256SUMS.txt` from the [v0.1.1 Release](https://github.com/xSavunBeyHD/redline/releases/tag/v0.1.1).
+2. **Download** `Redline-v0.1.2-win64.zip` and `SHA256SUMS.txt` from the [v0.1.2 Release](https://github.com/xSavunBeyHD/redline/releases/tag/v0.1.2).
 3. **Verify the checksum** (PowerShell):
    ```powershell
-   Get-FileHash -Algorithm SHA256 .\Redline-v0.1.1-win64.zip
+   Get-FileHash -Algorithm SHA256 .\Redline-v0.1.2-win64.zip
    Get-Content .\SHA256SUMS.txt
    ```
 4. **Extract** to a standalone folder outside your game directory (e.g. `D:\Redline`).
@@ -113,10 +118,11 @@ Built in obsidian (`#0C0F14` / `#131720` / `#161B26`) and racing crimson (`#FF3B
 
 ### Useful Environment Overrides
 
-| Variable | Default (RDNA 2 / 8 GB) | Purpose |
+| Variable | Default (RDNA 2/3, 8 GB) | Purpose |
 | :--- | :---: | :--- |
 | `LARP_ALIAS_TILED_AMD` | `1` *(auto)* | Set `0` to fall back to placed alias heaps if you see visual artifacts |
 | `LARP_ALIAS_OVERLAP_LIMIT` | `0` *(auto)* | Set `1` to re-enable upstream overlap limiting |
+| `LARP_RT_COMPACT_PREBUILT` | `1` *(auto, RDNA 4 off)* | Set `0` to disable prebuilt static BLAS compaction |
 | `LARP_F16_ALU` | `0` | Set `1` to test experimental SM 6.2 native `half` shader math *(triggers cold shader recompile)* |
 | `LARP_1080P_UI_PLANE` | `1` | Set `0` for opt-in single-plane 1080p UI (~64 MiB VRAM saved) |
 | `LARP_CARD_HEADROOM_MB` | *(auto)* | Override VRAM target headroom in MiB |
