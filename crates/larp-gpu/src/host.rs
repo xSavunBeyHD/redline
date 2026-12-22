@@ -1592,6 +1592,7 @@ pub fn on_frame_thread(start: fn()) {
 
 static ON_BACKGROUND_THREAD: OnceLock<fn(bool)> = OnceLock::new();
 static FRAME_THREADS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static BACKGROUND_THREADS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 // Scheduling and hitch counters adapted from recompdev/tequila v0.1.0
 // (GPL-3.0). Keep the callbacks here so the GPU crate stays independent of HLE.
@@ -1606,6 +1607,12 @@ pub fn set_frame_threads(count: usize) {
     FRAME_THREADS.store(count, Ordering::Relaxed);
 }
 
+/// Records the number of separate background logical processors (e.g. E-cores
+/// on Intel hybrid CPUs) reported by thread placement.
+pub fn set_background_threads(count: usize) {
+    BACKGROUND_THREADS.store(count, Ordering::Relaxed);
+}
+
 /// Effective logical processor count for title/frame threads (`<=12T` guards use
 /// this so 6P+8E hybrid CPUs pinned to 12 P-core threads get 6-core protections).
 pub(crate) fn effective_frame_threads() -> usize {
@@ -1614,6 +1621,32 @@ pub(crate) fn effective_frame_threads() -> usize {
         bound
     } else {
         std::thread::available_parallelism().map_or(8, |n| n.get())
+    }
+}
+
+/// Only expand a worker pool when placement found a separate background mask.
+/// In particular, preserve primary-core placement on homogeneous SMT machines.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct WorkerCpus {
+    pub frame: usize,
+    pub unbound: usize,
+}
+
+impl WorkerCpus {
+    pub(crate) fn current() -> Self {
+        let frame = effective_frame_threads();
+        let background = BACKGROUND_THREADS.load(Ordering::Relaxed);
+        let available = std::thread::available_parallelism().map_or(frame, |n| n.get());
+        Self::new(frame, background, available)
+    }
+
+    pub(crate) fn new(frame: usize, background: usize, available: usize) -> Self {
+        let unbound = if background == 0 {
+            frame
+        } else {
+            frame.saturating_add(background).min(available)
+        };
+        Self { frame, unbound }
     }
 }
 

@@ -266,7 +266,8 @@ pub fn start() {
     if let Some(mask) = bound_to() {
         larp_gpu::set_frame_threads(mask.count_ones() as usize);
         larp_gpu::on_frame_thread(frame_thread);
-        if background_ecores_mask().is_some() {
+        if let Some(bg_mask) = background_ecores_mask() {
+            larp_gpu::set_background_threads(bg_mask.count_ones() as usize);
             larp_gpu::on_background_thread(bind_background_ecores);
         }
         #[cfg(feature = "diagnostics")]

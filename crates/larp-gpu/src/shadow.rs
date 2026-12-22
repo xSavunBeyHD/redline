@@ -1411,6 +1411,14 @@ fn peek_batch(
     batches.front().cloned()
 }
 
+/// Keep the original frame-bound workers. Extra workers on hybrids must be
+/// free to run on the background processors that justified growing the pool.
+fn wide_worker_counts(cpus: crate::host::WorkerCpus) -> (usize, usize) {
+    let count = |logical: usize| (logical / 4).clamp(2, 6);
+    let bound = count(cpus.frame);
+    (bound, count(cpus.unbound))
+}
+
 fn workers() -> &'static Workers {
     static WORKERS: std::sync::OnceLock<Workers> = std::sync::OnceLock::new();
     static STARTED: std::sync::Once = std::sync::Once::new();
@@ -1419,10 +1427,12 @@ fn workers() -> &'static Workers {
         more: std::sync::Condvar::new(),
     });
     STARTED.call_once(|| {
-        let n = (crate::host::effective_frame_threads() / 4).clamp(2, 6);
+        let (bound, n) = wide_worker_counts(crate::host::WorkerCpus::current());
         for i in 0..n {
             let _ = std::thread::Builder::new().name(format!("larp-wide-{i}")).spawn(move || {
-                crate::host::frame_thread();
+                if i < bound {
+                    crate::host::frame_thread();
+                }
                 let workers = WORKERS.get().expect("made above");
                 loop {
                     let batch = {
@@ -6818,5 +6828,23 @@ mod wide_chunk_tests {
             .expect("worker pool hung on follow-up batch after panic");
         handle2.join().expect("follow-up wrapper thread failed");
         assert_eq!(after.load(Ordering::Relaxed), 16);
+    }
+
+    #[test]
+    fn wide_hybrid_workers_expand_beyond_the_frame_mask() {
+        use crate::host::WorkerCpus;
+        for (frame, background, available, bound, total) in [
+            (8, 16, 24, 2, 6),
+            (8, 16, 12, 2, 3),
+            (12, 8, 20, 3, 5),
+            (16, 8, 24, 4, 6),
+            (8, 0, 8, 2, 2),
+            (12, 0, 12, 3, 3),
+            (16, 0, 16, 4, 4),
+            (8, 0, 16, 2, 2),
+        ] {
+            let cpus = WorkerCpus::new(frame, background, available);
+            assert_eq!(super::wide_worker_counts(cpus), (bound, total));
+        }
     }
 }

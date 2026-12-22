@@ -979,29 +979,44 @@ thread_local! {
     static TRANSLATOR: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-fn threads() -> usize {
-    if let Ok(raw) = std::env::var("LARP_THIN_THREADS")
-        && let Ok(n) = raw.trim().parse::<usize>()
-        && n >= 1
-    {
+fn translator_threads_for(cpus: crate::host::WorkerCpus, fast_cores: bool, explicit: Option<usize>) -> usize {
+    if let Some(n) = explicit.filter(|&n| n >= 1) {
         return n.min(MOST_THREADS);
     }
-    let cpus = std::thread::available_parallelism().map_or(8, |n| n.get());
+    let logical = if fast_cores { cpus.frame } else { cpus.unbound };
     // Empirical 6C/12T A/B benchmark (Ryzen 6C/12T city pure-CPU): 6 translators
     // hit 43.00 median FPS (23.30 ms, cpu_med 6.00 ms) vs 40.80 FPS with 10
     // (+2.20 FPS / +5.4%) because 10 translators oversubscribe 6 physical cores
     // alongside the Xbox title threads. Half logical cores (6 on 12T, 8 on 16T+)
-    // keeps both title and translator threads off each other's cores.
-    (cpus / 2).clamp(2, 8)
+    // keeps both title and translator threads off each other's cores; on hybrid
+    // CPUs unbound translators can also use the background processors (#4905).
+    (logical / 2).clamp(2, 8)
+}
+
+fn fast_cores_enabled() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        matches!(
+            std::env::var("LARP_THIN_CORES").ok().as_deref().map(str::trim),
+            Some("1" | "fast" | "pcores" | "FAST" | "PCORES")
+        )
+    })
+}
+
+fn threads() -> usize {
+    static COUNT: OnceLock<usize> = OnceLock::new();
+    *COUNT.get_or_init(|| {
+        let explicit = std::env::var("LARP_THIN_THREADS")
+            .ok()
+            .and_then(|raw| raw.trim().parse::<usize>().ok());
+        translator_threads_for(crate::host::WorkerCpus::current(), fast_cores_enabled(), explicit)
+    })
 }
 
 fn start() {
     let n = threads();
     let mode = priority_mode();
-    let fast_cores = matches!(
-        std::env::var("LARP_THIN_CORES").ok().as_deref().map(str::trim),
-        Some("1" | "fast" | "pcores" | "FAST" | "PCORES")
-    );
+    let fast_cores = fast_cores_enabled();
     for i in 0..n {
         let worker = move || {
             TRANSLATOR.set(true);
@@ -2410,5 +2425,27 @@ mod priority_tests {
         });
         assert!(!slot.is_boosted());
         assert_eq!(level.load(Acquire), 0);
+    }
+
+    #[test]
+    fn translator_threads_follow_worker_affinity() {
+        use crate::host::WorkerCpus;
+        for (frame, background, available, fast_cores, expected) in [
+            (8, 16, 24, false, 8),
+            (8, 16, 24, true, 4),
+            (8, 16, 12, false, 6),
+            (12, 8, 20, false, 8),
+            (12, 8, 20, true, 6),
+            (8, 0, 8, false, 4),
+            (12, 0, 12, false, 6),
+            (16, 0, 16, false, 8),
+            (8, 0, 16, false, 4),
+        ] {
+            let cpus = WorkerCpus::new(frame, background, available);
+            assert_eq!(translator_threads_for(cpus, fast_cores, None), expected);
+        }
+        let hybrid = WorkerCpus::new(8, 16, 24);
+        assert_eq!(translator_threads_for(hybrid, true, Some(5)), 5);
+        assert_eq!(translator_threads_for(hybrid, false, Some(99)), MOST_THREADS);
     }
 }
