@@ -866,7 +866,11 @@ fn release(kind: Kind, released: Option<Heap>) {
 }
 
 /// Shorter idle threshold for empty card heaps once VRAM exceeds the OS budget.
-const OVER_BUDGET_IDLE_MS: u64 = 1_000;
+const OVER_BUDGET_IDLE_MS: u64 = 250;
+/// Recycled list buffers keep a 1 s floor even during urgent or over-budget trims.
+const LIST_BUFFER_IDLE_MS: u64 = 1_000;
+/// Max empty card heaps dropped per sweep when tight and at/above target (but under OS budget).
+const TIGHT_TRIM_BATCH: usize = 4;
 
 fn spare_idle_for(empty_since: Option<u64>, now: u64, idle_ms: u64) -> bool {
     empty_since.is_some_and(|since| now.saturating_sub(since) >= idle_ms)
@@ -903,19 +907,19 @@ pub(crate) fn trim_idle_card_spare() {
     // Even an urgent trim must leave recently recycled list buffers alone.
     // Drop cold buffers before locking the heaps they may return pieces to.
     if crate::perf_flags::trim_list_buffers() {
-        crate::host::trim_idle_list_buffers(now, idle_ms.max(OVER_BUDGET_IDLE_MS));
+        crate::host::trim_idle_list_buffers(now, idle_ms.max(LIST_BUFFER_IDLE_MS));
     }
     let mut released: Vec<(Kind, Heap)> = Vec::new();
     {
         let mut pools = pools();
-        for kind in CARD_KINDS {
+        'kinds: for kind in CARD_KINDS {
             for slot in &mut pools[kind as usize].heaps {
                 if slot.as_ref().is_some_and(|h| spare_idle_for(h.empty_since, now, idle_ms))
                     && let Some(h) = slot.take()
                 {
                     released.push((kind, h));
-                    if !over_budget {
-                        break;
+                    if !over_budget && released.len() >= TIGHT_TRIM_BATCH {
+                        break 'kinds;
                     }
                 }
             }

@@ -554,6 +554,8 @@ fn summary(level: u32, pool: u64, pool_budget: u64, refused: u64) {
         .collect::<Vec<_>>()
         .join(", ");
     let free = mb(a.free[crate::hostmem::Place::Card as usize]);
+    let streamed_free = mb(a.streamed_free);
+    let heaps_free = free.saturating_sub(streamed_free);
     // What only grows, said with the rest so a long run's lines show a
     // leak's size: the textures made for placed views (still mapped, and
     // unmapped ones a holder of their host copy keeps), the idle host
@@ -570,6 +572,8 @@ fn summary(level: u32, pool: u64, pool_budget: u64, refused: u64) {
         ram_mb = mb(crate::host::private_resident()),
         pools = %pools,
         free_in_layer_heaps_mb = free,
+        streamed_free_mb = streamed_free,
+        heaps_free_mb = heaps_free,
         card_mb = mb(f.used),
         budget_mb = mb(f.budget),
         target_mb = mb(f.target()),
