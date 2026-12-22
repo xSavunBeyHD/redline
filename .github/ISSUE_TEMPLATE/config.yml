@@ -5,4 +5,4 @@ contact_links:
     about: Setup questions and quick help on Discord (QQ group 1137057759).
   - name: NVIDIA graphics cards
     url: https://github.com/skuza-oss/vodka
-    about: vodka-rdna is made for AMD Radeon cards. On NVIDIA, use VODKA itself.
+    about: Redline is tuned for AMD Radeon cards. On NVIDIA, use VODKA itself.

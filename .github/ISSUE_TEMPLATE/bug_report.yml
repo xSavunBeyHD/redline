@@ -7,16 +7,16 @@ body:
       value: |
         Thanks for reporting! Reports with **logs and specs** get fixed far faster; without them we usually can't do anything.
 
-        **Before you post:** update to the latest vodka-rdna (launcher sidebar → Check updates) and open **PC Setup** in the launcher; it fixes the most common causes of crashes (pagefile, GPU choice). Update your AMD driver (Adrenalin) too.
+        **Before you post:** update to the latest **Redline** (launcher sidebar → Releases) and open **System** in the launcher; it fixes the most common causes of crashes (pagefile, GPU choice). Update your AMD driver (Adrenalin) too.
 
-        vodka-rdna is made for **AMD Radeon** cards. On an NVIDIA card, use [VODKA](https://github.com/skuza-oss/vodka) itself.
+        **Redline** is tuned for **AMD Radeon** cards (especially RDNA 2 / 8 GB VRAM). On an NVIDIA card, use [VODKA](https://github.com/skuza-oss/vodka) itself.
 
   - type: input
     id: version
     attributes:
-      label: vodka-rdna version
-      description: Shown at the bottom of the launcher sidebar.
-      placeholder: v1.1.0
+      label: Redline version
+      description: Shown in the launcher Play view or release zip name.
+      placeholder: v0.1.1
     validations:
       required: true
 
@@ -121,9 +121,9 @@ body:
     attributes:
       label: Checks
       options:
-        - label: I'm on the latest vodka-rdna version.
+        - label: I'm on the latest Redline version.
           required: true
-        - label: I opened PC Setup and applied the recommended fixes (or say below why not).
+        - label: I checked System in the launcher and applied the recommended fixes (or say below why not).
           required: false
         - label: I use an AMD Radeon graphics card.
           required: true
