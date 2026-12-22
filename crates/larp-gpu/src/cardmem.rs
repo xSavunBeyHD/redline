@@ -556,6 +556,7 @@ fn summary(level: u32, pool: u64, pool_budget: u64, refused: u64) {
     let free = mb(a.free[crate::hostmem::Place::Card as usize]);
     let streamed_free = mb(a.streamed_free);
     let heaps_free = free.saturating_sub(streamed_free);
+    let [card_free, tiles_free, geom_free, rt_free] = crate::heaps::free_by_card_kind().map(mb);
     // What only grows, said with the rest so a long run's lines show a
     // leak's size: the textures made for placed views (still mapped, and
     // unmapped ones a holder of their host copy keeps), the idle host
@@ -574,6 +575,10 @@ fn summary(level: u32, pool: u64, pool_budget: u64, refused: u64) {
         free_in_layer_heaps_mb = free,
         streamed_free_mb = streamed_free,
         heaps_free_mb = heaps_free,
+        card_free_mb = card_free,
+        tiles_free_mb = tiles_free,
+        geom_free_mb = geom_free,
+        rt_free_mb = rt_free,
         card_mb = mb(f.used),
         budget_mb = mb(f.budget),
         target_mb = mb(f.target()),
