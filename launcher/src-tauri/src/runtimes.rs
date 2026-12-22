@@ -1219,6 +1219,126 @@ fn valid_shader_entry_name(entry_name: &str) -> Option<String> {
     Some(name.to_owned())
 }
 
+fn allowed_shader_url_override(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix("https://") else {
+        return false;
+    };
+    let host = rest.split('/').next().unwrap_or("");
+    !host.is_empty() && !host.contains('@')
+}
+
+fn read_sha256_list(path: &Path) -> Option<BTreeMap<String, String>> {
+    let contents = fs::read_to_string(path).ok()?;
+    let mut files = BTreeMap::new();
+    for line in contents.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let mut parts = trimmed.split_whitespace();
+        let sha = parts.next()?;
+        let name = parts.next()?.trim_start_matches('*');
+        if sha.len() != 64
+            || !sha.bytes().all(|b| b.is_ascii_hexdigit())
+            || name.is_empty()
+            || name.contains('/')
+            || name.contains('\\')
+            || name.contains("..")
+        {
+            return None;
+        }
+        files.insert(name.to_owned(), sha.to_ascii_lowercase());
+    }
+    (!files.is_empty()).then_some(files)
+}
+
+fn shader_pack_hashes(root: &Path) -> Option<BTreeMap<String, String>> {
+    read_sha256_list(&root.join("scripts").join("shader-pack.sha256"))
+}
+
+fn dir_matches_hashes(dir: &Path, hashes: &BTreeMap<String, String>) -> bool {
+    !hashes.is_empty()
+        && hashes.iter().all(|(name, expected)| {
+            let file = dir.join(name);
+            file.is_file()
+                && File::open(file)
+                    .ok()
+                    .and_then(|f| hash(f, MAX_MEMBER).ok())
+                    .is_some_and(|actual| actual.eq_ignore_ascii_case(expected))
+        })
+}
+
+fn is_http_451(err: &anyhow::Error) -> bool {
+    err.chain().any(|cause| {
+        if let Some(req) = cause.downcast_ref::<reqwest::Error>()
+            && req.status().is_some_and(|s| s.as_u16() == 451)
+        {
+            return true;
+        }
+        let text = cause.to_string();
+        text.contains("(451 ") || text.contains("451 Unavailable For Legal Reasons")
+    })
+}
+
+fn format_shader_download_error(err: anyhow::Error, tag: &str) -> anyhow::Error {
+    if is_http_451(&err) {
+        anyhow!(
+            "Upstream {tag} shader arşivi yasal nedenle kaldırıldı (HTTP 451). \
+             Mevcut yerel shader-replace/ klasörünüzü veya kendi vodka-win64.zip yedeğinizi \
+             (LARP_SHADER_ARCHIVE_PATH) kullanarak devam edebilirsiniz. \
+             (Upstream {tag} shader pack is unavailable for legal reasons (HTTP 451); \
+             continue with your local shader-replace/ folder or backup vodka-win64.zip via LARP_SHADER_ARCHIVE_PATH.)"
+        )
+    } else {
+        err
+    }
+}
+
+fn install_local_shader_folder(
+    root: &Path,
+    source_root: &Path,
+    dir: &Path,
+    tag: String,
+    expected_hashes: &BTreeMap<String, String>,
+    previous: Option<&ShaderManifest>,
+) -> Result<ShaderSyncOutcome> {
+    let source = if source_root.join("shader-replace").is_dir() {
+        source_root.join("shader-replace")
+    } else {
+        source_root.to_path_buf()
+    };
+    ensure!(
+        dir_matches_hashes(&source, expected_hashes),
+        "Local shader folder '{}' does not match scripts/shader-pack.sha256",
+        source.display()
+    );
+    let mut staged = Vec::with_capacity(expected_hashes.len());
+    for (name, expected) in expected_hashes {
+        let src_file = source.join(name);
+        let mut input = File::open(&src_file)
+            .with_context(|| format!("Reading local shader file '{}'", src_file.display()))?;
+        let mut output = NamedTempFile::new_in(dir)?;
+        let bytes = std::io::copy(
+            &mut std::io::Read::by_ref(&mut input).take(MAX_MEMBER + 1),
+            &mut output,
+        )?;
+        ensure!(bytes <= MAX_MEMBER, "{name} exceeds the file size limit");
+        output.seek(SeekFrom::Start(0))?;
+        let actual = hash(&mut output, MAX_MEMBER)?;
+        verify(&actual, expected, name)?;
+        output.as_file().sync_all()?;
+        staged.push((name.clone(), actual, output));
+    }
+    install_extracted_shaders(
+        root,
+        dir,
+        tag,
+        OG_VODKA_PINNED_ZIP_SHA256.to_owned(),
+        staged,
+        previous,
+    )
+}
+
 fn manifest_files_verified(dir: &Path, manifest: &ShaderManifest) -> bool {
     !manifest.files.is_empty()
         && manifest.files.iter().all(|(name, expected)| {
@@ -1409,7 +1529,8 @@ fn download_stream(
     let mut buffer = vec![0u8; 128 * 1024];
     let mut bytes = 0;
     let mut last = Instant::now();
-    on_progress(label, 0, total);
+    let progress_label = format!("Downloading {label}");
+    on_progress(&progress_label, 0, total);
     loop {
         check_cancel()?;
         let read = response.read(&mut buffer)?;
@@ -1423,12 +1544,12 @@ fn download_stream(
         );
         file.write_all(&buffer[..read])?;
         if last.elapsed() >= Duration::from_millis(100) {
-            on_progress(label, bytes, total);
+            on_progress(&progress_label, bytes, total);
             last = Instant::now();
         }
     }
     check_cancel()?;
-    on_progress(label, bytes, total);
+    on_progress(&progress_label, bytes, total);
     file.seek(SeekFrom::Start(0))?;
     Ok(file)
 }
@@ -1527,7 +1648,7 @@ pub fn install_nr(root: &Path, mut on_progress: impl FnMut(&str, u64, Option<u64
             crate::updater::NR_ASSET_NAME
         )
     })?;
-    let label = format!("Downloading {} ({tag})", crate::updater::NR_ASSET_NAME);
+    let label = format!("{} ({tag})", crate::updater::NR_ASSET_NAME);
     let archive = download_stream(&client, root, &url, &label, &mut on_progress, || Ok(()))?;
     on_progress("Verifying archive files", 0, None);
     let _transaction = crate::updater::begin_file_transaction()?;
@@ -1536,40 +1657,27 @@ pub fn install_nr(root: &Path, mut on_progress: impl FnMut(&str, u64, Option<u64
     Ok(())
 }
 
-/// Syncs the pinned clean `skuza-oss/vodka` `v0.8.1` shader pack (verified by
-/// SHA-256) into `root/shader-replace/`. Never pulls unpinned `releases/latest`
-/// automatically because `v0.9.0`'s shaders introduced horizontal 16x16 shadow
-/// stripes on AMD RDNA 2.
+/// Syncs the pinned clean `v0.8.1` shader pack (verified by SHA-256) into
+/// `root/shader-replace/`.
+/// - Checks local `shader-replace/` first (against `shader-pack-manifest.json`
+///   or `scripts/shader-pack.sha256`) so verified local installs never hit the
+///   network.
+/// - Supports `LARP_SHADER_ARCHIVE_PATH` (local backup zip or folder) and
+///   optional `LARP_SHADER_URL` (HTTPS override), all SHA-256 verified.
+/// - Never adds `git.gtahub.st` as a default mirror and never pulls unpinned
+///   `releases/latest` (v0.9.0 caused 16x16 shadow stripes on AMD RDNA 2).
 pub fn sync_latest_shaders(
     root: &Path,
     mut on_progress: impl FnMut(&str, u64, Option<u64>),
     check_cancel: impl Fn() -> Result<()>,
 ) -> Result<ShaderSyncOutcome> {
     check_cancel()?;
-    let client = reqwest::blocking::Client::builder()
-        .https_only(true)
-        .connect_timeout(Duration::from_secs(5))
-        .timeout(Duration::from_secs(30))
-        .user_agent(format!(
-            "Redline-Launcher/{}",
-            crate::updater::CURRENT_VERSION
-        ))
-        .build()?;
     let tag = OG_VODKA_PINNED_TAG.to_owned();
-    let zip_url = format!("{OG_VODKA_DOWNLOADS}/{tag}/{OG_VODKA_ZIP_ASSET}");
     let expected_sha = OG_VODKA_PINNED_ZIP_SHA256.to_owned();
-    on_progress(
-        "Checking pinned upstream v0.8.1 shaders (skuza-oss/vodka)…",
-        0,
-        None,
-    );
-    ensure!(
-        allowed_shader_url(&zip_url),
-        "Refusing untrusted upstream shader archive URL"
-    );
-
     let dir = root.join("shader-replace");
     let previous = read_shader_manifest(root);
+
+    // 1. Local-first: already verified via manifest or scripts/shader-pack.sha256.
     if let Some(ref prev) = previous
         && prev.tag == tag
         && prev.archive_sha256.eq_ignore_ascii_case(&expected_sha)
@@ -1580,11 +1688,86 @@ pub fn sync_latest_shaders(
             count: prev.files.len(),
         });
     }
+    let pack_hashes = shader_pack_hashes(root);
+    if let Some(ref hashes) = pack_hashes
+        && dir_matches_hashes(&dir, hashes)
+    {
+        return Ok(ShaderSyncOutcome::UpToDate {
+            tag,
+            count: hashes.len(),
+        });
+    }
+
+    // 2. Optional local backup zip or folder via LARP_SHADER_ARCHIVE_PATH.
+    if let Some(local_raw) = std::env::var_os("LARP_SHADER_ARCHIVE_PATH").filter(|v| !v.is_empty()) {
+        let local_path = PathBuf::from(local_raw);
+        let made = !dir.exists();
+        fs::create_dir_all(&dir)?;
+        let result = (|| {
+            on_progress(&format!("Verifying local {tag} shaders…"), 0, None);
+            if local_path.is_dir() {
+                let hashes = pack_hashes.as_ref().ok_or_else(|| {
+                    anyhow!(
+                        "Cannot verify local shader folder '{}': scripts/shader-pack.sha256 is missing",
+                        local_path.display()
+                    )
+                })?;
+                install_local_shader_folder(root, &local_path, &dir, tag.clone(), hashes, previous.as_ref())
+            } else {
+                let file = File::open(&local_path).with_context(|| {
+                    format!("Opening LARP_SHADER_ARCHIVE_PATH '{}'", local_path.display())
+                })?;
+                let (archive_sha, staged) = extract_og_shaders(file, &dir, Some(&expected_sha))?;
+                check_cancel()?;
+                on_progress(&format!("Installing local {tag} shaders…"), 0, None);
+                install_extracted_shaders(root, &dir, tag.clone(), archive_sha, staged, previous.as_ref())
+            }
+        })();
+        if result.is_err() && made {
+            let _ = fs::remove_dir(&dir);
+        }
+        return result;
+    }
+
+    // 3. Optional HTTPS mirror override via LARP_SHADER_URL; default pinned GitHub URL.
+    let url_override = std::env::var("LARP_SHADER_URL")
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
+    let zip_url = url_override
+        .clone()
+        .unwrap_or_else(|| format!("{OG_VODKA_DOWNLOADS}/{tag}/{OG_VODKA_ZIP_ASSET}"));
+    on_progress(
+        &format!("Checking pinned upstream {tag} shaders…"),
+        0,
+        None,
+    );
+    if url_override.is_some() {
+        ensure!(
+            allowed_shader_url_override(&zip_url),
+            "Refusing non-HTTPS or malformed LARP_SHADER_URL: {zip_url}"
+        );
+    } else {
+        ensure!(
+            allowed_shader_url(&zip_url),
+            "Refusing untrusted upstream shader archive URL"
+        );
+    }
+
+    let client = reqwest::blocking::Client::builder()
+        .https_only(true)
+        .connect_timeout(Duration::from_secs(5))
+        .timeout(Duration::from_secs(30))
+        .user_agent(format!(
+            "Redline-Launcher/{}",
+            crate::updater::CURRENT_VERSION
+        ))
+        .build()?;
 
     let made = !dir.exists();
     fs::create_dir_all(&dir)?;
     let result = (|| {
-        let label = format!("Downloading pinned upstream {tag} shaders");
+        let label = format!("pinned upstream {tag} shaders");
         let archive = download_stream(
             &client,
             &dir,
@@ -1592,7 +1775,8 @@ pub fn sync_latest_shaders(
             &label,
             &mut on_progress,
             &check_cancel,
-        )?;
+        )
+        .map_err(|err| format_shader_download_error(err, &tag))?;
         check_cancel()?;
         on_progress(&format!("Verifying upstream {tag} shaders…"), 0, None);
         let (archive_sha, staged) = extract_og_shaders(archive, &dir, Some(&expected_sha))?;
@@ -1924,6 +2108,47 @@ mod tests {
             "https://github.com@evil.example/vodka-win64.zip"
         ));
         assert!(!allowed_shader_url("https://evil.example/vodka-win64.zip"));
+        assert!(allowed_shader_url_override("https://mirror.example/vodka-win64.zip"));
+        assert!(!allowed_shader_url_override("http://mirror.example/vodka-win64.zip"));
+        assert!(!allowed_shader_url_override("https://user@mirror.example/vodka-win64.zip"));
+    }
+
+    #[test]
+    fn http_451_shader_error_is_formatted_without_double_downloading() {
+        let raw = anyhow!(
+            "Downloading pinned upstream v0.8.1 shaders: HTTP status client error (451 Unavailable For Legal Reasons)"
+        );
+        let msg = format_shader_download_error(raw, "v0.8.1").to_string();
+        assert!(!msg.contains("Downloading Downloading"), "{msg}");
+        assert!(msg.contains("HTTP 451"), "{msg}");
+        assert!(msg.contains("LARP_SHADER_ARCHIVE_PATH"), "{msg}");
+        assert!(msg.contains("shader-replace/"), "{msg}");
+
+        let other = anyhow!("Downloading pinned upstream v0.8.1 shaders: connection reset");
+        let other_msg = format_shader_download_error(other, "v0.8.1").to_string();
+        assert!(!other_msg.contains("Downloading Downloading"), "{other_msg}");
+        assert!(other_msg.contains("connection reset"), "{other_msg}");
+    }
+
+    #[test]
+    fn local_shader_pack_hashes_verify_without_network() {
+        let temp = tempfile::tempdir().unwrap();
+        let scripts = temp.path().join("scripts");
+        let shaders = temp.path().join("shader-replace");
+        fs::create_dir_all(&scripts).unwrap();
+        fs::create_dir_all(&shaders).unwrap();
+        let body = b"dxil-fixture-bytes";
+        let digest = hash(std::io::Cursor::new(body), MAX_MEMBER).unwrap();
+        fs::write(shaders.join("0001.compute.dxil"), body).unwrap();
+        fs::write(
+            scripts.join("shader-pack.sha256"),
+            format!("{digest}  0001.compute.dxil\n"),
+        )
+        .unwrap();
+        let hashes = shader_pack_hashes(temp.path()).unwrap();
+        assert!(dir_matches_hashes(&shaders, &hashes));
+        fs::write(shaders.join("0001.compute.dxil"), b"tampered").unwrap();
+        assert!(!dir_matches_hashes(&shaders, &hashes));
     }
 
     #[test]

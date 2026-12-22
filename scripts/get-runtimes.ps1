@@ -20,6 +20,8 @@ param(
     [string]$Destination = (Join-Path $PSScriptRoot '..'),
     [ValidateSet('Shaders', 'D3D12', 'DLSS', 'DLSSRR', 'DLSSINT8', 'Streamline', 'MFG', 'FSR', 'XeSS', 'SDL3')]
     [string[]]$Components = @('Shaders', 'D3D12', 'DLSS', 'Streamline', 'MFG', 'FSR', 'XeSS', 'SDL3'),
+    [string]$ShaderArchivePath = $env:LARP_SHADER_ARCHIVE_PATH,
+    [string]$ShaderUrl = $env:LARP_SHADER_URL,
     [switch]$Help
 )
 
@@ -187,8 +189,21 @@ function Save-UpstreamFile {
     param([string]$Uri, [string]$Path)
 
     if ($curl) {
-        & $curl.Source --location --fail --silent --show-error --retry 2 --proto '=https' --proto-redir '=https' --output $Path $Uri
-        if ($LASTEXITCODE -ne 0) { throw "Download failed for '$Uri' (curl exit $LASTEXITCODE)." }
+        $prevEap = $ErrorActionPreference
+        try {
+            $ErrorActionPreference = 'Continue'
+            $httpCode = (& $curl.Source --location --fail --silent --show-error --retry 2 --proto '=https' --proto-redir '=https' --write-out '%{http_code}' --output $Path $Uri | Out-String).Trim()
+            $code = $LASTEXITCODE
+        } finally {
+            $ErrorActionPreference = $prevEap
+        }
+        if ($code -ne 0) {
+            if ($httpCode -match '^451\b') {
+                throw "Download failed for '$Uri' (HTTP 451 Unavailable For Legal Reasons)."
+            }
+            $suffix = if ($httpCode -and $httpCode -ne '000') { "HTTP $httpCode, curl exit $code" } else { "curl exit $code" }
+            throw "Download failed for '$Uri' ($suffix)."
+        }
     } else {
         Invoke-WebRequest -Uri $Uri -OutFile $Path -UseBasicParsing
     }
@@ -202,17 +217,18 @@ $OgVodkaPinnedZipUrl = 'https://github.com/skuza-oss/vodka/releases/download/v0.
 $OgVodkaPinnedZipSha256 = 'e12bd35aa927ef22825e6ae130b85f83de66baf06bf6e869c755f0d3662de040'
 
 function Sync-PinnedOgVodkaShaders {
-    param([string]$DestRoot, [string]$Folder, [array]$FallbackFiles)
+    param(
+        [string]$DestRoot,
+        [string]$Folder,
+        [array]$FallbackFiles,
+        [string]$ArchiveOverride,
+        [string]$UrlOverride
+    )
 
     $tag = $OgVodkaPinnedTag
-    $zipUrl = $OgVodkaPinnedZipUrl
     $expectedZipSha = $OgVodkaPinnedZipSha256
-    $trustedHosts = @('github.com', 'api.github.com', 'objects.githubusercontent.com', 'release-assets.githubusercontent.com', 'codeload.github.com')
-    $parsed = [Uri]$zipUrl
-    if ($parsed.Scheme -ne 'https' -or $trustedHosts -notcontains $parsed.Host.ToLowerInvariant()) {
-        throw "Refusing untrusted OG VODKA download URL: $zipUrl"
-    }
 
+    # 1. Local-first: check manifest OR scripts/shader-pack.sha256 before hitting the network.
     $manifestPath = Join-Path $DestRoot 'shader-pack-manifest.json'
     $prevManifest = $null
     if (Test-Path -LiteralPath $manifestPath -PathType Leaf) {
@@ -227,23 +243,100 @@ function Sync-PinnedOgVodkaShaders {
             }
         }
         if ($allOk) {
-            Write-Host "OG VODKA replacement shaders ($tag) are already verified in '$Folder'."
+            Write-Host "Pinned $tag replacement shaders are already verified in '$Folder'."
+            return
+        }
+    }
+    if ($FallbackFiles -and $FallbackFiles.Count -gt 0) {
+        $allOk = $true
+        foreach ($f in $FallbackFiles) {
+            if (Get-VerificationError (Join-Path $Folder $f.Name) $f.Sha256 $null) {
+                $allOk = $false
+                break
+            }
+        }
+        if ($allOk) {
+            Write-Host "Pinned $tag replacement shaders are already verified in '$Folder' (shader-pack.sha256)."
             return
         }
     }
 
-    if (-not $PSCmdlet.ShouldProcess($Folder, "Download and verify OG VODKA $tag replacement shaders")) { return }
+    # 2. Optional local backup folder via LARP_SHADER_ARCHIVE_PATH.
+    if ($ArchiveOverride -and (Test-Path -LiteralPath $ArchiveOverride -PathType Container)) {
+        $srcDir = if (Test-Path -LiteralPath (Join-Path $ArchiveOverride 'shader-replace') -PathType Container) {
+            Join-Path $ArchiveOverride 'shader-replace'
+        } else {
+            $ArchiveOverride
+        }
+        if (-not $FallbackFiles -or $FallbackFiles.Count -eq 0) {
+            throw "Cannot verify local shader folder '$srcDir': scripts/shader-pack.sha256 is missing."
+        }
+        $extracted = [ordered]@{}
+        foreach ($f in $FallbackFiles) {
+            $problem = Get-VerificationError (Join-Path $srcDir $f.Name) $f.Sha256 $null
+            if ($problem) { throw "Local shader '$($f.Name)' failed verification: $problem." }
+            $extracted[$f.Name] = $f.Sha256.ToLowerInvariant()
+        }
+        if (-not $PSCmdlet.ShouldProcess($Folder, "Install verified local $tag replacement shaders from '$srcDir'")) { return }
+        [IO.Directory]::CreateDirectory($Folder) | Out-Null
+        foreach ($f in $FallbackFiles) {
+            $target = Join-Path $Folder $f.Name
+            $part = "$target.$([guid]::NewGuid().ToString('N')).part"
+            try {
+                [IO.File]::Copy((Join-Path $srcDir $f.Name), $part)
+                if ([IO.File]::Exists($target)) { [IO.File]::Replace($part, $target, [NullString]::Value) } else { [IO.File]::Move($part, $target) }
+            } finally {
+                [IO.File]::Delete($part)
+            }
+        }
+        $manifestObj = [ordered]@{ tag = $tag; archiveSha256 = $expectedZipSha; files = $extracted }
+        Set-Content -LiteralPath $manifestPath -Value (($manifestObj | ConvertTo-Json -Depth 4) + "`n") -Encoding utf8
+        Write-Host "Installed verified local $tag replacement shaders ($($extracted.Count) files) into '$Folder'."
+        return
+    }
+
+    # 3. Validate local backup zip or download URL (no default third-party mirror).
+    $useLocalZip = [bool]$ArchiveOverride
+    if ($useLocalZip -and -not (Test-Path -LiteralPath $ArchiveOverride -PathType Leaf)) {
+        throw "LARP_SHADER_ARCHIVE_PATH '$ArchiveOverride' does not exist."
+    }
+    $zipUrl = if ($UrlOverride) { $UrlOverride.Trim() } else { $OgVodkaPinnedZipUrl }
+    if (-not $useLocalZip) {
+        $trustedHosts = @('github.com', 'api.github.com', 'objects.githubusercontent.com', 'release-assets.githubusercontent.com', 'codeload.github.com')
+        $parsed = [Uri]$zipUrl
+        if ($parsed.Scheme -ne 'https' -or $parsed.UserInfo) {
+            throw "Refusing non-HTTPS or malformed shader archive URL: $zipUrl"
+        }
+        if (-not $UrlOverride -and $trustedHosts -notcontains $parsed.Host.ToLowerInvariant()) {
+            throw "Refusing untrusted OG VODKA download URL: $zipUrl"
+        }
+    }
+
+    if (-not $PSCmdlet.ShouldProcess($Folder, "Install and verify pinned $tag replacement shaders")) { return }
 
     $tempRoot = (Resolve-Path -LiteralPath ([IO.Path]::GetTempPath())).Path
     $stage = Join-Path $tempRoot ('larp-runtimes-' + [guid]::NewGuid().ToString('N'))
     $zip = $null
     try {
         New-Item -ItemType Directory -Path $stage | Out-Null
-        Write-Host "Downloading OG VODKA $tag replacement shaders..."
-        $archive = Join-Path $stage 'archive.part'
-        Save-UpstreamFile $zipUrl $archive
+        if ($useLocalZip) {
+            Write-Host "Verifying local $tag shader archive '$ArchiveOverride'..."
+            $archive = $ArchiveOverride
+        } else {
+            Write-Host "Downloading pinned upstream $tag replacement shaders..."
+            $archive = Join-Path $stage 'archive.part'
+            try {
+                Save-UpstreamFile $zipUrl $archive
+            } catch {
+                $msg = $_.Exception.Message
+                if ($msg -match '451|Unavailable For Legal Reasons') {
+                    throw "Upstream $tag shader arsivi yasal nedenle kaldirildi (HTTP 451). Mevcut yerel shader-replace/ klasorunuzu veya kendi vodka-win64.zip yedeginizi (LARP_SHADER_ARCHIVE_PATH) kullanarak devam edebilirsiniz."
+                }
+                throw
+            }
+        }
         $problem = Get-VerificationError $archive $expectedZipSha $null
-        if ($problem) { throw "OG VODKA $tag archive failed verification: $problem." }
+        if ($problem) { throw "Pinned $tag shader archive failed verification: $problem." }
 
         $zip = [IO.Compression.ZipFile]::OpenRead($archive)
         $extracted = [ordered]@{}
@@ -325,7 +418,7 @@ try {
         $runtime = $runtimes[$component]
         $folder = if ($runtime.Folder) { Join-Path $Destination $runtime.Folder } else { $Destination }
         if ($runtime.PinnedOgVodka) {
-            Sync-PinnedOgVodkaShaders -DestRoot $Destination -Folder $folder -FallbackFiles $runtime.Files
+            Sync-PinnedOgVodkaShaders -DestRoot $Destination -Folder $folder -FallbackFiles $runtime.Files -ArchiveOverride $ShaderArchivePath -UrlOverride $ShaderUrl
             continue
         }
         if (-not $runtime.Files) { throw "$($runtime.Label): no file list (shader-pack.sha256 is missing beside this script)." }
