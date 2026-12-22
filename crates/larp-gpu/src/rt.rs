@@ -5310,41 +5310,92 @@ struct PrebuiltCompaction {
     size: u64,
 }
 
-struct PrebuiltLanded(Vec<PrebuiltCompaction>);
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PrebuiltDropAction {
+    RestoreCompactable,
+    SwapAndRetire,
+    Skip,
+}
+
+fn prebuilt_drop_action(
+    submitted: bool,
+    cur_build_gen: u64,
+    cur_gpu: u64,
+    cur_top: bool,
+    cur_compactable: bool,
+    from_build_gen: u64,
+    old_gpu: u64,
+) -> PrebuiltDropAction {
+    let matches = cur_build_gen == from_build_gen && cur_gpu == old_gpu && !cur_top;
+    if !submitted {
+        if matches {
+            PrebuiltDropAction::RestoreCompactable
+        } else {
+            PrebuiltDropAction::Skip
+        }
+    } else if matches && !cur_compactable {
+        PrebuiltDropAction::SwapAndRetire
+    } else {
+        PrebuiltDropAction::Skip
+    }
+}
+
+struct PrebuiltLanded {
+    copies: Vec<PrebuiltCompaction>,
+    submitted: Arc<std::sync::atomic::AtomicBool>,
+}
 
 // SAFETY: D3D12 objects and Arc<Lease> are free-threaded; Landed drops only
-// after the command list executing the compaction copies has finished on GPU.
+// after the command list executing the compaction copies has finished on GPU
+// (or is dropped unsubmitted, in which case `submitted` is false and claimed
+// entries have `compactable` restored).
 unsafe impl Send for PrebuiltLanded {}
 
 impl Drop for PrebuiltLanded {
     fn drop(&mut self) {
-        let mut retired: Vec<(Arc<Lease>, ID3D12Resource)> = Vec::new();
+        let copies = std::mem::take(&mut self.copies);
+        let submitted = self.submitted.load(Ordering::Acquire);
+        let mut to_retire: Vec<(Arc<Lease>, ID3D12Resource)> = Vec::new();
         let (mut count, mut from, mut to) = (0u64, 0u64, 0u64);
         {
             let mut guard = map();
-            let Some(m) = guard.as_mut() else { return };
-            for c in &self.0 {
-                let Some(s) = m.get_mut(&c.name) else { continue };
-                if s.build_gen != c.from_build_gen || s.gpu != c.old_gpu || s.top || !s.compactable {
-                    continue;
+            if let Some(m) = guard.as_mut() {
+                for c in &copies {
+                    let Some(s) = m.get_mut(&c.name) else { continue };
+                    match prebuilt_drop_action(
+                        submitted,
+                        s.build_gen,
+                        s.gpu,
+                        s.top,
+                        s.compactable,
+                        c.from_build_gen,
+                        c.old_gpu,
+                    ) {
+                        PrebuiltDropAction::RestoreCompactable => {
+                            s.compactable = true;
+                        }
+                        PrebuiltDropAction::SwapAndRetire => {
+                            let old_lease = s.lease.replace(c.new_lease.clone());
+                            let old_resource = std::mem::replace(&mut s.resource, c.new_lease.resource.clone());
+                            from += s.size;
+                            to += c.size;
+                            count += 1;
+                            s.gpu = c.new_lease.gpu;
+                            s.size = c.size;
+                            s.compactable = false;
+                            s.compacted = None;
+                            s.updated = None;
+                            s.build_gen = BUILD_GEN.fetch_add(1, Ordering::Relaxed);
+                            if let Some(l) = old_lease {
+                                to_retire.push((l, old_resource));
+                            }
+                        }
+                        PrebuiltDropAction::Skip => {}
+                    }
                 }
-                let old_lease = s.lease.replace(c.new_lease.clone());
-                let old_resource = std::mem::replace(&mut s.resource, c.new_lease.resource.clone());
-                from += s.size;
-                to += c.size;
-                count += 1;
-                s.gpu = c.new_lease.gpu;
-                s.size = c.size;
-                s.compactable = false;
-                s.compacted = None;
-                s.updated = None;
-                s.build_gen = BUILD_GEN.fetch_add(1, Ordering::Relaxed);
-                if let Some(l) = old_lease {
-                    retired.push((l, old_resource));
+                if count > 0 {
+                    BOTTOMS.fetch_add(1, Ordering::Release);
                 }
-            }
-            if count > 0 {
-                BOTTOMS.fetch_add(1, Ordering::Release);
             }
         }
         if count > 0 {
@@ -5352,8 +5403,11 @@ impl Drop for PrebuiltLanded {
             C[C_COMPACTED_FROM].fetch_add(from, Ordering::Relaxed);
             C[C_COMPACTED_TO].fetch_add(to, Ordering::Relaxed);
         }
-        // Drop old leases outside `map()`.
-        drop(retired);
+        // Hold old leases and resources past all in-flight GPU submissions
+        // outside `map()` so no active TLAS/trace can read overwritten bytes.
+        if submitted {
+            crate::host::retire((to_retire, copies));
+        }
     }
 }
 
@@ -5419,10 +5473,10 @@ fn compact_prebuilt(l: &HostList, l4: &ID3D12GraphicsCommandList4) {
     }
     let mut copies = Vec::with_capacity(taken.len());
     {
-        let guard = map_read();
-        let Some(m) = guard.as_ref() else { return };
+        let mut guard = map();
+        let Some(m) = guard.as_mut() else { return };
         for (c, new_lease) in taken {
-            let Some(s) = m.get(&c.name) else { continue };
+            let Some(s) = m.get_mut(&c.name) else { continue };
             if s.build_gen != c.build_gen || s.top || s.updatable || !s.compactable {
                 continue;
             }
@@ -5437,6 +5491,10 @@ fn compact_prebuilt(l: &HostList, l4: &ID3D12GraphicsCommandList4) {
             if !disjoint {
                 continue;
             }
+            // Mark in-flight immediately so consecutive frames do not queue a
+            // duplicate compaction copy; PrebuiltLanded restores it if dropped
+            // without being submitted.
+            s.compactable = false;
             copies.push(PrebuiltCompaction {
                 name: c.name,
                 from_build_gen: c.build_gen,
@@ -5451,6 +5509,9 @@ fn compact_prebuilt(l: &HostList, l4: &ID3D12GraphicsCommandList4) {
     if copies.is_empty() {
         return;
     }
+    let submitted = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let mark = submitted.clone();
+    l.defer_host(move || mark.store(true, Ordering::Release));
     let before = uav_barriers_or_global(copies.iter().flat_map(|c| [&c.old_resource, &c.new_lease.resource]));
     let after = uav_barriers_or_global(copies.iter().map(|c| &c.new_lease.resource));
     crate::host::trail(|| {
@@ -5474,7 +5535,7 @@ fn compact_prebuilt(l: &HostList, l4: &ID3D12GraphicsCommandList4) {
         l.keep(&c.old_resource);
         l.keep(&c.new_lease.resource);
     }
-    l.hold(Box::new(PrebuiltLanded(copies)));
+    l.hold(Box::new(PrebuiltLanded { copies, submitted }));
 }
 
 /// Whether a global wait stands between the position copies and the builds: NVIDIA under Wine.
@@ -7563,5 +7624,41 @@ mod triangles_shader_tests {
         let mut huge = vec![make(1, 200 << 20), make(2, 1024)];
         budget.reserve(12, false, &mut huge);
         assert_eq!(huge.len(), 1);
+    }
+
+    #[test]
+    fn prebuilt_drop_action_swaps_claimed_entries_and_restores_unsubmitted() {
+        // Submitted + matching claimed entry (compactable == false) swaps and retires old lease.
+        assert_eq!(
+            prebuilt_drop_action(true, 7, 0x1000, false, false, 7, 0x1000),
+            PrebuiltDropAction::SwapAndRetire
+        );
+        // Unsubmitted list restores compactable so a cancelled copy can be retried.
+        assert_eq!(
+            prebuilt_drop_action(false, 7, 0x1000, false, false, 7, 0x1000),
+            PrebuiltDropAction::RestoreCompactable
+        );
+        // Stale build_gen / changed gpu / top-level never swap or restore.
+        assert_eq!(
+            prebuilt_drop_action(true, 8, 0x1000, false, false, 7, 0x1000),
+            PrebuiltDropAction::Skip
+        );
+        assert_eq!(
+            prebuilt_drop_action(false, 8, 0x1000, false, false, 7, 0x1000),
+            PrebuiltDropAction::Skip
+        );
+        assert_eq!(
+            prebuilt_drop_action(true, 7, 0x2000, false, false, 7, 0x1000),
+            PrebuiltDropAction::Skip
+        );
+        assert_eq!(
+            prebuilt_drop_action(true, 7, 0x1000, true, false, 7, 0x1000),
+            PrebuiltDropAction::Skip
+        );
+        // Entry unexpectedly already marked compactable again is skipped on submit.
+        assert_eq!(
+            prebuilt_drop_action(true, 7, 0x1000, false, true, 7, 0x1000),
+            PrebuiltDropAction::Skip
+        );
     }
 }
