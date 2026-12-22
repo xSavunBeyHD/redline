@@ -4471,14 +4471,18 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
     let staged = post
         .as_ref()
         .filter(|_| stage_post_build())
-        .and_then(|p| buffer(p.bytes, D3D12_RESOURCE_STATE_COPY_DEST, "ray tracing post-build staging"));
+        .and_then(|p| {
+            let zeros = post_build_zeros()?;
+            let staging = buffer(p.bytes, D3D12_RESOURCE_STATE_COPY_DEST, "ray tracing post-build staging")?;
+            Some((staging, zeros))
+        });
     let mut before = Vec::new();
     if !passes {
         before.push(uav_barrier());
     }
     if let Some(p) = &post {
         let to = if staged.is_some() {
-            D3D12_RESOURCE_STATE_COPY_SOURCE
+            D3D12_RESOURCE_STATE_COPY_DEST
         } else {
             D3D12_RESOURCE_STATE_UNORDERED_ACCESS
         };
@@ -4488,13 +4492,22 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
         // SAFETY: an open list; the post-build buffer starts in common.
         unsafe { l4.ResourceBarrier(&before) };
     }
-    if let (Some(p), Some(s)) = (&post, &staged) {
-        // Zero the active prefix of the device-local UAV staging buffer from
-        // the CPU-zeroed post-build buffer before any build writes to it.
-        // SAFETY: an open list; `p.resource` is COPY_SOURCE, `s` is COPY_DEST,
-        // and both are at least `p.bytes` bytes.
+    if let (Some(p), Some((s, zeros))) = (&post, &staged) {
+        // Zero the active prefix of the device-local UAV staging buffer from a
+        // permanent zeroed upload buffer on every execution, including replay
+        // (upstream skuza-oss/vodka #4979). Copying from `p.resource` would
+        // leak stale compacted sizes back into `s` if the list is replayed.
+        let mut offset = 0;
+        while offset < p.bytes {
+            let len = (p.bytes - offset).min(POST_ZERO_BYTES);
+            // SAFETY: an open list; `s` is COPY_DEST, `zeros` is a permanent
+            // zero-initialized upload buffer of `POST_ZERO_BYTES`, and each
+            // copy fits `p.bytes`.
+            unsafe { l4.CopyBufferRegion(s, offset, *zeros, 0, len) };
+            offset += len;
+        }
+        // SAFETY: an open list; `s` transitions from COPY_DEST to UAV.
         unsafe {
-            l4.CopyBufferRegion(s, 0, &p.resource, 0, p.bytes);
             l4.ResourceBarrier(&[transition(
                 s,
                 D3D12_RESOURCE_STATE_COPY_DEST,
@@ -4522,6 +4535,7 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
         // (the post-build buffer's GPU address: staged device-local UAV or shared buffer)
         let post_gpu = staged
             .as_ref()
+            .map(|(s, _)| s)
             .or_else(|| post.as_ref().map(|p| &p.resource))
             .map_or(0, |r| r.GetGPUVirtualAddress());
         let mut batch = (descs.len() > 1).then(|| BuildBatch::with_cap(rdna2_build_cap()));
@@ -4566,16 +4580,13 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
         } else {
             vec![uav_barrier()]
         };
-        if let Some(s) = &staged {
+        if let Some((s, _)) = &staged {
             after.push(transition(s, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE));
-            if let Some(p) = &post {
-                after.push(transition(&p.resource, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COPY_DEST));
-            }
         } else if let Some(p) = &post {
             after.push(transition(&p.resource, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE));
         }
         l4.ResourceBarrier(&after);
-        if let (Some(p), Some(s)) = (&post, &staged) {
+        if let (Some(p), Some((s, _))) = (&post, &staged) {
             l4.CopyBufferRegion(&p.resource, 0, s, 0, p.bytes);
             l4.ResourceBarrier(&[transition(
                 &p.resource,
@@ -4803,6 +4814,44 @@ mod build_batch_tests {
         assert!(!super::rt_stage_post_build_for(Some(false), true));
         assert!(super::rt_stage_post_build_for(Some(true), false));
     }
+
+    #[test]
+    fn post_build_zero_prefix_chunks_cover_exact_and_multi_chunk_lengths() {
+        let chunks = |bytes: u64| -> Vec<(u64, u64)> {
+            let mut out = Vec::new();
+            let mut offset = 0;
+            while offset < bytes {
+                let len = (bytes - offset).min(super::POST_ZERO_BYTES);
+                out.push((offset, len));
+                offset += len;
+            }
+            out
+        };
+        assert_eq!(chunks(0), vec![]);
+        assert_eq!(chunks(8), vec![(0, 8)]);
+        assert_eq!(chunks(super::POST_ZERO_BYTES), vec![(0, super::POST_ZERO_BYTES)]);
+        assert_eq!(
+            chunks(super::POST_ZERO_BYTES + 8),
+            vec![(0, super::POST_ZERO_BYTES), (super::POST_ZERO_BYTES, 8)]
+        );
+    }
+}
+
+const POST_ZERO_BYTES: u64 = 64 * 1024;
+
+/// Permanent zero-initialized upload buffer used to clear RT post-build
+/// staging prefixes on every command-list execution, including replay.
+fn post_build_zeros() -> Option<&'static ID3D12Resource> {
+    static ZEROS: OnceLock<Option<ID3D12Resource>> = OnceLock::new();
+    ZEROS
+        .get_or_init(|| {
+            let (upload, data) = host()?.upload_buffer(crate::hostmem::Pool::RayTracing, POST_ZERO_BYTES)?;
+            crate::host::name(&upload, || "host ray tracing: post-build zero prefix".into());
+            // SAFETY: the whole upload buffer is mapped and zeroed once before publication.
+            unsafe { std::ptr::write_bytes(data, 0, POST_ZERO_BYTES as usize) };
+            Some(upload)
+        })
+        .as_ref()
 }
 
 /// D3D12's (and the title's build descriptions') `ALLOW_COMPACTION` build flag.
