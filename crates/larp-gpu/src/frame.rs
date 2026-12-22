@@ -293,8 +293,9 @@ pub(crate) extern "system" fn wait(
     let (mut tick, mut wait) = next_tick(kind);
     let limit = Duration::from_millis(u64::from(timeout_ms));
     let interval = clock_interval();
+    let poll = limit < interval;
     // A poll: its time is up before the clock's next tick can come.
-    let _timed = crate::framewaits::call(if limit < interval {
+    let _timed = crate::framewaits::call(if poll {
         crate::framewaits::Call::EventPoll
     } else {
         crate::framewaits::Call::EventWait
@@ -315,6 +316,14 @@ pub(crate) extern "system" fn wait(
         tick -= 1;
         wait = Duration::ZERO;
     }
+    // Adaptive frame pacer (LARP_FRAME_PACING=0|1, default off; adapted from
+    // @MiB119 / skuza-oss/vodka PR #2566 under GPL-3.0). When the title cannot
+    // keep its requested interval, hold the blocking flip wait before Present
+    // to an even interval the scene keeps, with no catch-up credit.
+    let paced = !poll && !origin && crate::framepace::asked();
+    if paced && let Some(held) = crate::framepace::arrived(Instant::now(), interval) {
+        wait = held;
+    }
     let wait_us = wait.min(limit).as_micros() as u64;
     crate::framewaits::slept(wait_us);
     crate::host::note_hitch_us(crate::host::HITCH_FRAME_WAIT, wait_us);
@@ -330,6 +339,9 @@ pub(crate) extern "system" fn wait(
         }
         S_OK
     };
+    if paced {
+        crate::framepace::released(Instant::now());
+    }
     #[cfg(feature = "diagnostics")]
     {
         use crate::copystat::{C, add};
