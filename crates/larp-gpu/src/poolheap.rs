@@ -626,13 +626,13 @@ fn try_layout(
     // Tiles (module comment, "Tiled"): one heap of any resource, every tile
     // of a reserved texture mapped (3D textures need the third tier).
     let tier = options.TiledResourcesTier.0;
-    // (Measured on Windows NVIDIA and RX 6600 / RDNA 2: AMD RDNA 2 on Windows
-    // defaults to tiled layout; other AMD GPUs opt in with `LARP_ALIAS_TILED_AMD=1`,
+    // (Measured on Windows NVIDIA and RX 6600 / RDNA 2: AMD RDNA 2/3 on Windows
+    // default to tiled layout; other AMD GPUs opt in with `LARP_ALIAS_TILED_AMD=1`,
     // and `LARP_ALIAS_TILED_AMD=0` forces placed layout. Wine keeps placed.)
-    let rdna2 = larp_shader::emit::host_is_rdna2();
+    let rdna2_or_3 = crate::host::host_is_rdna2_or_3();
     let tiled = alias_tiled_allowed(
         alias_tiled(),
-        alias_tiled_amd(rdna2),
+        alias_tiled_amd(rdna2_or_3),
         one_heap,
         tier,
         host.is_amd(),
@@ -641,7 +641,7 @@ fn try_layout(
     if host.is_amd() && tiled {
         static LOGGED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
         LOGGED.get_or_init(|| {
-            tracing::info!(tier, rdna2, "alias pool: using tiled layout on AMD (LARP_ALIAS_TILED_AMD)");
+            tracing::info!(tier, rdna2_or_3, "alias pool: using tiled layout on AMD (LARP_ALIAS_TILED_AMD)");
         });
     }
     let mut ones: Vec<One> = Vec::new();
@@ -1175,21 +1175,21 @@ fn alias_tiled_allowed(
 }
 
 /// Whether 64 KiB reserved/tiled alias-pool layout is allowed on AMD Windows
-/// GPUs (`LARP_ALIAS_TILED_AMD`: defaults ON for RDNA 2 where RX 6600 dropped
+/// GPUs (`LARP_ALIAS_TILED_AMD`: defaults ON for RDNA 2/3 where RX 6600 dropped
 /// AliasPool from 660 MB to 488 MB with clean shoreline/shadow output, and OFF
 /// for other AMD architectures; `1`/`0` overrides).
-fn alias_tiled_amd(rdna2: bool) -> bool {
+fn alias_tiled_amd(rdna2_or_3: bool) -> bool {
     static ENV: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
     static LOGGED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
     let asked = *ENV.get_or_init(|| {
         parse_alias_tiled_amd(std::env::var("LARP_ALIAS_TILED_AMD").ok().as_deref())
     });
-    let on = alias_tiled_amd_for(asked, rdna2);
+    let on = alias_tiled_amd_for(asked, rdna2_or_3);
     LOGGED.get_or_init(|| {
         tracing::info!(
             on,
             auto = asked.is_none(),
-            rdna2,
+            rdna2_or_3,
             "alias pool: AMD tiled layout setting (LARP_ALIAS_TILED_AMD)"
         );
     });
@@ -1198,8 +1198,8 @@ fn alias_tiled_amd(rdna2: bool) -> bool {
 
 /// Whether AMD tiled alias pool layout is effectively enabled right now.
 pub(crate) fn alias_tiled_enabled() -> bool {
-    let rdna2 = larp_shader::emit::host_is_rdna2();
-    alias_tiled() && alias_tiled_amd(rdna2) && !cfg!(target_os = "linux")
+    let rdna2_or_3 = crate::host::host_is_rdna2_or_3();
+    alias_tiled() && alias_tiled_amd(rdna2_or_3) && !cfg!(target_os = "linux")
 }
 
 /// Whether the alias pool's heaps are kept at `D3D12_RESIDENCY_PRIORITY_HIGH`
@@ -1227,7 +1227,7 @@ fn alias_overlap_limit_for(asked: Option<bool>, rdna2: bool, tight: bool) -> boo
 }
 
 /// Whether alias-pool host overlaps are bounded to each pair's common console bytes
-/// (`LARP_ALIAS_OVERLAP_LIMIT`: `1`/`0` overrides; default is off on RDNA 2 cards
+/// (`LARP_ALIAS_OVERLAP_LIMIT`: `1`/`0` overrides; default is off on RDNA 2/3 cards
 /// under a tight VRAM budget, where disabling it cut RX 6600 AliasPool from
 /// 1,433 MB to 660 MB with clean shoreline output, and on elsewhere;
 /// issue #215 / larpcity #1816).
@@ -1244,7 +1244,7 @@ fn alias_overlap_limit() -> bool {
         None if ready => *AUTO.get_or_init(|| {
             alias_overlap_limit_for(
                 None,
-                larp_shader::emit::host_is_rdna2(),
+                crate::host::host_is_rdna2_or_3(),
                 crate::cardmem::tight_budget(),
             )
         }),

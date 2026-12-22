@@ -2111,6 +2111,14 @@ fn create() -> windows::core::Result<Host> {
                 .and_then(|a| a.GetDesc1().ok())
                 .is_some_and(|d| larp_shader::emit::rdna2_device(d.DeviceId));
         larp_shader::emit::set_host_rdna2(rdna2);
+        // An RX 7000 card (RDNA 3) by its device id (Navi 31/32/33): tracked in
+        // `larp-gpu` only so shader-cache keys stay untouched.
+        let rdna3 = amd
+            && adapter
+                .as_ref()
+                .and_then(|a| a.GetDesc1().ok())
+                .is_some_and(|d| rdna3_device(d.DeviceId));
+        set_host_rdna3(rdna3);
         // An RX 9000 card (RDNA 4): fast float math stays on there by default (#58, #65).
         let rdna4 = amd
             && adapter
@@ -2128,6 +2136,7 @@ fn create() -> windows::core::Result<Host> {
         if amd {
             tracing::info!(
                 rdna2,
+                rdna3,
                 rdna4,
                 wine,
                 bvh_fences = larp_shader::emit::bvh_fences_enabled(),
@@ -14407,6 +14416,29 @@ unsafe extern "system" {
     ) -> i32;
 }
 
+static HOST_RDNA3: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether the PCI device id `device` of an AMD (`0x1002`) adapter is an RDNA 3 card
+/// (RX 7000 discrete): Navi 31 (`0x7440`..=`0x745F`), Navi 32 (`0x7460`..=`0x747F`),
+/// and Navi 33 (`0x7480`..=`0x749F`, e.g. RX 7600 / RX 7600 XT).
+pub(crate) fn rdna3_device(device: u32) -> bool {
+    matches!(device, 0x7440..=0x749F)
+}
+
+pub(crate) fn set_host_rdna3(on: bool) {
+    HOST_RDNA3.store(on, Ordering::Relaxed);
+}
+
+pub(crate) fn host_is_rdna3() -> bool {
+    HOST_RDNA3.load(Ordering::Relaxed)
+}
+
+/// Whether the host GPU is RDNA 2 (RX 6000) or RDNA 3 (RX 7000) for VRAM/pool
+/// heuristics that do not affect `larp-shader` cache keys.
+pub(crate) fn host_is_rdna2_or_3() -> bool {
+    larp_shader::emit::host_is_rdna2() || host_is_rdna3()
+}
+
 /// Whether we run under Wine (ntdll exports `wine_get_version`).
 pub(crate) fn on_wine() -> bool {
     static WINE: OnceLock<bool> = OnceLock::new();
@@ -18303,5 +18335,17 @@ mod read_copy_layout_tests {
         set_dirty_bits(&dirty, DIRTY_NAMED | DIRTY_ENTRIES);
         assert_ne!(dirty.load(Ordering::Relaxed) & DIRTY_ENTRIES, 0);
         assert_eq!(dirty.load(Ordering::Relaxed), DIRTY_NAMED | DIRTY_ENTRIES);
+    }
+
+    #[test]
+    fn rdna3_cards_are_told_by_device_id() {
+        // RX 7900 XTX/XT (Navi 31), RX 7800/7700 XT (Navi 32), RX 7600/7600 XT (Navi 33).
+        for rdna3 in [0x744C, 0x7448, 0x747E, 0x7470, 0x7480, 0x7483, 0x7440, 0x749F] {
+            assert!(rdna3_device(rdna3), "{rdna3:#06x}");
+        }
+        // RDNA 2 (RX 6600/6800/6950), RDNA 4 (RX 9070/9060), and range edges.
+        for other in [0x73BF, 0x73FF, 0x743F, 0x74A0, 0x7550, 0x7590, 0x164E] {
+            assert!(!rdna3_device(other), "{other:#06x}");
+        }
     }
 }

@@ -2157,12 +2157,12 @@ fn parse_switch_override(value: Option<&str>) -> Option<bool> {
     }
 }
 
-/// Default on RDNA 2 cards running under a tight VRAM budget (e.g. RX 6600 8 GB).
-fn rdna2_tight_default(rdna2: bool, tight: bool) -> bool {
-    rdna2 && tight
+/// Default on RDNA 2/3 cards running under a tight VRAM budget (e.g. RX 6600 / RX 7600 8 GB).
+fn rdna2_tight_default(rdna2_or_3: bool, tight: bool) -> bool {
+    rdna2_or_3 && tight
 }
 
-/// Latches the automatic RDNA 2 tight-budget default only once the host adapter
+/// Latches the automatic RDNA 2/3 tight-budget default only once the host adapter
 /// and DXGI budget figures are both available so an early call cannot stick at `false`.
 fn auto_rdna2_tight() -> Option<bool> {
     static AUTO: OnceLock<bool> = OnceLock::new();
@@ -2173,7 +2173,7 @@ fn auto_rdna2_tight() -> Option<bool> {
         return None;
     }
     Some(*AUTO.get_or_init(|| {
-        rdna2_tight_default(larp_shader::emit::host_is_rdna2(), crate::cardmem::tight_budget())
+        rdna2_tight_default(crate::host::host_is_rdna2_or_3(), crate::cardmem::tight_budget())
     }))
 }
 
