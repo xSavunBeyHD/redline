@@ -1199,38 +1199,42 @@ static SUBMIT_COALESCE: Mutex<SubmitCoalescer> = Mutex::new(SubmitCoalescer {
     cards_own: None,
 });
 
-/// Merges `cards_own` with every large `queued` write's title-address span (and
-/// any `extra` small-write spans) into sorted, disjoint non-bridgeable barrier
-/// ranges in `out`. Passing `out` to `coalesce_spans_into` guarantees no bridged
-/// gap can ever overwrite `cards_own` OR an adjacent large/overlapping write,
-/// allowing full `COALESCE_GAP` coalescing even when large writes sit right next
-/// to small writes.
-fn build_skip_ranges(
-    cards_own: &[(usize, usize)],
+/// Only copies near this take's small writes can obstruct a bridged gap.
+/// When no copy meets that window, borrow the already sorted card ranges
+/// directly (adapted from skuza-oss/vodka 6011c88c76, GPL-3.0).
+fn build_skip_ranges<'a>(
+    cards_own: &'a [(usize, usize)],
     heap_start: usize,
     queued: &[Queued],
     extra: &[ShardedSmallWrite],
-    out: &mut Vec<(usize, usize)>,
-) {
+    bounds: (u64, u64),
+    max_gap: u64,
+    out: &'a mut Vec<(usize, usize)>,
+) -> &'a [(usize, usize)] {
     out.clear();
+    if max_gap == 0 || (queued.is_empty() && extra.is_empty()) {
+        return cards_own;
+    }
+    let lo = bounds.0.saturating_sub(max_gap);
+    let hi = bounds.1.saturating_add(max_gap);
+    let spans = queued
+        .iter()
+        .map(|q| (q.at, q.len))
+        .chain(extra.iter().map(|w| (w.at, u64::from(w.len))));
+    for (at, len) in spans {
+        if at >= hi || at.saturating_add(len) <= lo {
+            continue;
+        }
+        let a = heap_start.saturating_add(at as usize);
+        let b = a.saturating_add(len as usize);
+        if a < b {
+            out.push((a, b));
+        }
+    }
+    if out.is_empty() {
+        return cards_own;
+    }
     out.extend_from_slice(cards_own);
-    for q in queued {
-        let a = heap_start.saturating_add(q.at as usize);
-        let b = a.saturating_add(q.len as usize);
-        if a < b {
-            out.push((a, b));
-        }
-    }
-    for w in extra {
-        let a = heap_start.saturating_add(w.at as usize);
-        let b = a.saturating_add(usize::from(w.len));
-        if a < b {
-            out.push((a, b));
-        }
-    }
-    if out.len() <= 1 {
-        return;
-    }
     out.sort_unstable();
     let mut write = 0usize;
     for read in 1..out.len() {
@@ -1243,6 +1247,7 @@ fn build_skip_ranges(
         }
     }
     out.truncate(write + 1);
+    out
 }
 
 /// Partitions `writes` in-place into:
@@ -3251,12 +3256,15 @@ pub(crate) fn send(number: u64, send: impl FnOnce(&[CopyUp<&ID3D12Resource>])) {
             // spans into non-bridgeable barriers so every clean small write gets
             // full `COALESCE_GAP` coalescing in one pass without ever crossing a
             // large or overlapping write.
-            let barriers: &[(usize, usize)] = if max_gap == 0 || (queued.is_empty() && overlap_writes.is_empty()) {
-                cards_own_slice
-            } else {
-                build_skip_ranges(cards_own_slice, heap_start, &queued, overlap_writes, skip_ranges);
-                skip_ranges.as_slice()
-            };
+            let barriers: &[(usize, usize)] = build_skip_ranges(
+                cards_own_slice,
+                heap_start,
+                &queued,
+                overlap_writes,
+                (small_min, small_max),
+                max_gap,
+                skip_ranges,
+            );
             flush_sharded_batch(
                 writes,
                 scratch_pool,

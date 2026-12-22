@@ -8984,11 +8984,14 @@ impl Host {
             }
             None => 0,
         };
-        let mut dirty = crate::shadow::card_dirty(sent_as);
+        let mut skipped_cards = Vec::new();
+        let mut dirty = crate::shadow::card_dirty(sent_as, &mut skipped_cards);
         // The submission's copies between host copies ([`copy_late`],
         // [`refresh_late`]).
         let copies = CARD_COPIES.with(|c| std::mem::take(&mut *c.borrow_mut()));
         if declared.is_empty() && dirty.is_empty() && copies.is_empty() {
+            drop(order);
+            drop(skipped_cards);
             return None;
         }
         let mut work = CARD_WORK.lock().unwrap_or_else(|e| e.into_inner());
