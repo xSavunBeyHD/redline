@@ -443,25 +443,78 @@ function Sync-PinnedOgVodkaShaders {
                 throw
             }
         }
-        $problem = Get-VerificationError $archive $expectedZipSha $null
-        if ($problem) { throw "Pinned $tag shader archive failed verification: $problem." }
-
         $zip = [IO.Compression.ZipFile]::OpenRead($archive)
+        $bundleEntry = $zip.Entries | Where-Object {
+            $n = $_.FullName.Replace('\', '/')
+            $n -eq 'redline-shader-bundle.json' -or $n -eq 'shader-replace/redline-shader-bundle.json'
+        } | Select-Object -First 1
+
         $extracted = [ordered]@{}
         $hasDxil = $false
-        foreach ($entry in $zip.Entries) {
-            if (-not $entry.Name) { continue }
-            $norm = $entry.FullName.Replace('\', '/')
-            if (-not $norm.StartsWith('shader-replace/')) { continue }
-            $name = $norm.Substring('shader-replace/'.Length)
-            if (-not $name -or $name.StartsWith('.') -or $name.Contains('/') -or $name.Contains('..') -or $name -notmatch '^[0-9A-Za-z._-]+$') { continue }
-            $stagedFile = Join-Path $stage $name
-            [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $stagedFile, $true)
-            $sha = (Get-FileHash -Algorithm SHA256 -LiteralPath $stagedFile).Hash.ToLowerInvariant()
-            $extracted[$name] = $sha
-            if ($name.ToLowerInvariant().EndsWith('.dxil')) { $hasDxil = $true }
+        $resolvedTag = $tag
+        $resolvedArchiveSha = $expectedZipSha
+        if ($bundleEntry) {
+            $sr = New-Object IO.StreamReader($bundleEntry.Open(), [Text.Encoding]::UTF8)
+            try { $bundleJson = ($sr.ReadToEnd() | ConvertFrom-Json) } finally { $sr.Dispose() }
+            if ($bundleJson.schemaVersion -ne 1 -or -not $bundleJson.bundleId -or -not $bundleJson.version -or -not $bundleJson.files) {
+                throw "Gecersiz shader bundle manifest: '$archive' icindeki redline-shader-bundle.json eksik veya desteklenmiyor."
+            }
+            $resolvedTag = "$($bundleJson.version)"
+            $resolvedArchiveSha = (Get-FileHash -Algorithm SHA256 -LiteralPath $archive).Hash.ToLowerInvariant()
+            if (-not (Test-BundleOverwriteGuard -DestRoot $DestRoot -Folder $Folder -PrevManifest $prevManifest -IncomingVersion $resolvedTag -IncomingArchiveSha $resolvedArchiveSha -Force:$Force)) {
+                Write-Host "Shader bundle '$resolvedTag' is already verified in '$Folder'."
+                return
+            }
+            $entryMap = @{}
+            foreach ($entry in $zip.Entries) {
+                if (-not $entry.Name) { continue }
+                $norm = $entry.FullName.Replace('\', '/')
+                $fileName = if ($norm.StartsWith('shader-replace/')) { $norm.Substring('shader-replace/'.Length) } else { $norm }
+                if ($fileName -and -not $fileName.StartsWith('.') -and -not $fileName.Contains('/') -and -not $fileName.Contains('..') -and $fileName -match '^[0-9A-Za-z._-]+$') {
+                    $keyLower = $fileName.ToLowerInvariant()
+                    if (-not $entryMap.ContainsKey($keyLower)) { $entryMap[$keyLower] = $entry }
+                }
+            }
+            $missing = New-Object Collections.Generic.List[string]
+            $mismatched = New-Object Collections.Generic.List[string]
+            foreach ($prop in $bundleJson.files.PSObject.Properties) {
+                $name = $prop.Name
+                $expectedFileSha = "$($prop.Value)".ToLowerInvariant()
+                if (-not $name -or $name.StartsWith('.') -or $name.Contains('/') -or $name.Contains('\') -or $name.Contains('..') -or $name -notmatch '^[0-9A-Za-z._-]+$') {
+                    throw "Shader bundle icinde gecersiz dosya adi: '$name'."
+                }
+                $keyLower = $name.ToLowerInvariant()
+                if (-not $entryMap.ContainsKey($keyLower)) { $missing.Add($name); continue }
+                $stagedFile = Join-Path $stage $name
+                [IO.Compression.ZipFileExtensions]::ExtractToFile($entryMap[$keyLower], $stagedFile, $true)
+                if (Get-VerificationError $stagedFile $expectedFileSha $null) { $mismatched.Add($name); continue }
+                $extracted[$name] = $expectedFileSha
+                if ($keyLower.EndsWith('.dxil')) { $hasDxil = $true }
+            }
+            if ($missing.Count -gt 0 -or $mismatched.Count -gt 0) {
+                $parts = @()
+                if ($missing.Count -gt 0) { $parts += "$($missing.Count) eksik ($(($missing | Select-Object -First 5) -join ', '))" }
+                if ($mismatched.Count -gt 0) { $parts += "$($mismatched.Count) bozuk/SHA-256 uyumsuz ($(($mismatched | Select-Object -First 5) -join ', '))" }
+                throw "Shader bundle dogrulamasi basarisiz ($($bundleJson.bundleId)): $($parts -join '; '). Mevcut dosyalariniz korundu."
+            }
+            if (-not $hasDxil) { throw "Shader bundle '$($bundleJson.bundleId)' icinde hic .dxil dosyasi yok." }
+        } else {
+            $problem = Get-VerificationError $archive $expectedZipSha $null
+            if ($problem) { throw "Pinned $tag shader archive failed verification: $problem." }
+            foreach ($entry in $zip.Entries) {
+                if (-not $entry.Name) { continue }
+                $norm = $entry.FullName.Replace('\', '/')
+                if (-not $norm.StartsWith('shader-replace/')) { continue }
+                $name = $norm.Substring('shader-replace/'.Length)
+                if (-not $name -or $name.StartsWith('.') -or $name.Contains('/') -or $name.Contains('..') -or $name -notmatch '^[0-9A-Za-z._-]+$') { continue }
+                $stagedFile = Join-Path $stage $name
+                [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $stagedFile, $true)
+                $sha = (Get-FileHash -Algorithm SHA256 -LiteralPath $stagedFile).Hash.ToLowerInvariant()
+                $extracted[$name] = $sha
+                if ($name.ToLowerInvariant().EndsWith('.dxil')) { $hasDxil = $true }
+            }
+            if (-not $hasDxil) { throw "OG VODKA $tag archive contained no shader-replace/*.dxil files." }
         }
-        if (-not $hasDxil) { throw "OG VODKA $tag archive contained no shader-replace/*.dxil files." }
 
         [IO.Directory]::CreateDirectory($Folder) | Out-Null
         $keepLower = @{}
@@ -495,13 +548,13 @@ function Sync-PinnedOgVodkaShaders {
         }
 
         $manifestObj = [ordered]@{
-            tag = $tag
-            archiveSha256 = $expectedZipSha
+            tag = $resolvedTag
+            archiveSha256 = $resolvedArchiveSha
             files = $extracted
         }
         $manifestJson = ($manifestObj | ConvertTo-Json -Depth 4) + "`n"
         Set-Content -LiteralPath $manifestPath -Value $manifestJson -Encoding utf8
-        Write-Host "Installed OG VODKA $tag replacement shaders ($($extracted.Count) files) into '$Folder'."
+        Write-Host "Installed verified replacement shaders '$resolvedTag' ($($extracted.Count) files) into '$Folder'."
     } finally {
         if ($zip) { $zip.Dispose() }
         if ([IO.Directory]::Exists($stage)) {
