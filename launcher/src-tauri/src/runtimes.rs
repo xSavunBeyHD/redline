@@ -33,6 +33,17 @@ const OG_VODKA_DOWNLOADS: &str = "https://github.com/skuza-oss/vodka/releases/do
 const OG_VODKA_ZIP_ASSET: &str = "vodka-win64.zip";
 const OG_VODKA_SUMS_ASSET: &str = "SHA256SUMS.txt";
 pub const SHADER_MANIFEST_NAME: &str = "shader-pack-manifest.json";
+pub const SHADER_BUNDLE_MANIFEST_NAME: &str = "redline-shader-bundle.json";
+pub const SHADER_BUNDLE_SCHEMA_VERSION: u32 = 1;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShaderBundleManifest {
+    pub schema_version: u32,
+    pub bundle_id: String,
+    pub version: String,
+    pub files: BTreeMap<String, String>,
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1083,22 +1094,25 @@ pub fn import(app: &AppHandle, root: &Path, id: &str, files: &[PathBuf]) -> Resu
             continue;
         }
         if matches!(package.source, Source::LatestOgVodkaShaders) {
+            let lower = display.to_ascii_lowercase();
             ensure!(
-                display.to_ascii_lowercase().ends_with(".zip"),
-                "Choose a shader pack release archive (.zip) containing shader-replace/"
+                lower.ends_with(".zip") || lower == SHADER_BUNDLE_MANIFEST_NAME,
+                "Geçersiz dosya seçildi ({display}). Redline shader bundle (.zip), shader paketi (.zip) veya redline-shader-bundle.json seçin. (Choose a shader bundle .zip or redline-shader-bundle.json.)"
             );
             let previous = read_shader_manifest(root);
-            let (archive_sha, extracted) =
-                extract_og_shaders(source, &dir, None).with_context(|| {
-                    format!(
-                        "{display} is not a valid shader pack release archive containing shader-replace/"
-                    )
-                })?;
+            let (tag, archive_sha, extracted) = if lower == SHADER_BUNDLE_MANIFEST_NAME {
+                let bundle_dir = file.parent().unwrap_or(Path::new("."));
+                let (manifest, staged) = extract_shader_bundle_dir(bundle_dir, file, &dir)?;
+                (manifest.version, format!("bundle:{}", manifest.bundle_id), staged)
+            } else {
+                let (bundle_tag, archive_sha, staged) = extract_shader_bundle_or_og_zip(source, &dir, None)?;
+                (bundle_tag.unwrap_or_else(|| format!("imported:{display}")), archive_sha, staged)
+            };
             let _transaction = crate::updater::begin_file_transaction()?;
             install_extracted_shaders(
                 root,
                 &dir,
-                format!("imported:{display}"),
+                tag,
                 archive_sha,
                 extracted,
                 previous.as_ref(),
@@ -1203,17 +1217,283 @@ fn parse_checksum(contents: &str, filename: &str) -> Option<String> {
     None
 }
 
+fn valid_shader_filename(name: &str) -> bool {
+    !name.is_empty()
+        && !name.starts_with('.')
+        && !name.contains('/')
+        && !name.contains('\\')
+        && !name.contains("..")
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+fn validate_bundle_manifest(manifest: &ShaderBundleManifest) -> Result<()> {
+    ensure!(
+        manifest.schema_version == SHADER_BUNDLE_SCHEMA_VERSION,
+        "Desteklenmeyen shader bundle sürümü (schemaVersion={}, beklenen={}). Redline'ı veya shader bundle'ı güncelleyin. (Unsupported shader bundle schemaVersion={}.)",
+        manifest.schema_version,
+        SHADER_BUNDLE_SCHEMA_VERSION,
+        manifest.schema_version
+    );
+    ensure!(
+        !manifest.bundle_id.trim().is_empty(),
+        "Shader bundle manifest eksik: bundleId boş."
+    );
+    ensure!(
+        !manifest.version.trim().is_empty(),
+        "Shader bundle manifest eksik: version boş."
+    );
+    ensure!(
+        !manifest.files.is_empty(),
+        "Shader bundle manifest içinde hiç dosya tanımlı değil."
+    );
+    let mut has_dxil = false;
+    for (name, sha) in &manifest.files {
+        ensure!(
+            valid_shader_filename(name),
+            "Shader bundle içinde geçersiz dosya adı: '{name}'."
+        );
+        ensure!(
+            sha.len() == 64 && sha.bytes().all(|b| b.is_ascii_hexdigit()),
+            "Shader bundle içinde '{name}' için geçersiz SHA-256 değeri."
+        );
+        if name.to_ascii_lowercase().ends_with(".dxil") {
+            has_dxil = true;
+        }
+    }
+    ensure!(
+        has_dxil,
+        "Shader bundle içinde hiç .dxil shader dosyası yok."
+    );
+    Ok(())
+}
+
+fn read_shader_bundle_manifest(path: &Path) -> Result<ShaderBundleManifest> {
+    let text = fs::read_to_string(path).with_context(|| {
+        format!("Shader bundle manifest okunamadı: '{}'", path.display())
+    })?;
+    let manifest: ShaderBundleManifest = serde_json::from_str(&text).with_context(|| {
+        format!("Shader bundle manifest bozuk (geçersiz JSON): '{}'", path.display())
+    })?;
+    validate_bundle_manifest(&manifest)?;
+    Ok(manifest)
+}
+
+fn format_bundle_verification_error(missing: &[String], mismatched: &[String], source_label: &str) -> anyhow::Error {
+    let mut parts = Vec::new();
+    if !missing.is_empty() {
+        let preview = missing.iter().take(5).cloned().collect::<Vec<_>>().join(", ");
+        parts.push(format!("{} eksik ({preview})", missing.len()));
+    }
+    if !mismatched.is_empty() {
+        let preview = mismatched.iter().take(5).cloned().collect::<Vec<_>>().join(", ");
+        parts.push(format!("{} bozuk/SHA-256 uyumsuz ({preview})", mismatched.len()));
+    }
+    anyhow!(
+        "Shader bundle doğrulaması başarısız ({source_label}): {}. Kurulum iptal edildi, mevcut dosyalarınız korunmuştur. (Shader bundle verification failed; existing files were kept intact.)",
+        parts.join("; ")
+    )
+}
+
+fn check_bundle_overwrite_guard(
+    root: &Path,
+    dir: &Path,
+    incoming_version: &str,
+    incoming_archive_sha: &str,
+    previous: Option<&ShaderManifest>,
+    force: bool,
+) -> Result<bool> {
+    let Some(prev) = previous else {
+        return Ok(true);
+    };
+    if !manifest_files_verified(dir, prev) {
+        return Ok(true);
+    }
+    if prev.tag == incoming_version && prev.archive_sha256.eq_ignore_ascii_case(incoming_archive_sha) {
+        return Ok(false);
+    }
+    if !force && prev.tag != incoming_version {
+        bail!(
+            "Mevcut shader-replace/ klasörü '{}' sürümüyle doğrulanmış durumda; '{}' paketinin otomatik olarak üzerine yazılması engellendi. Sürüm değiştirmek için Launcher > Sistem > İçe Aktar ile bilinçli olarak yükleyin. (Refusing uncontrolled overwrite of verified '{}' with '{}' in '{}'.)",
+            prev.tag,
+            incoming_version,
+            prev.tag,
+            incoming_version,
+            root.display()
+        );
+    }
+    Ok(true)
+}
+
+fn find_local_shader_bundle(root: &Path) -> Option<PathBuf> {
+    let direct_zip = root.join("shader-bundle.zip");
+    if direct_zip.is_file() {
+        return Some(direct_zip);
+    }
+    let bundles_dir = root.join("shader-bundles");
+    if bundles_dir.is_dir() {
+        let mut zips: Vec<PathBuf> = fs::read_dir(&bundles_dir)
+            .ok()?
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.is_file() && p.extension().is_some_and(|e| e.eq_ignore_ascii_case("zip")))
+            .collect();
+        zips.sort();
+        if let Some(latest) = zips.pop() {
+            return Some(latest);
+        }
+    }
+    let direct_manifest = root.join(SHADER_BUNDLE_MANIFEST_NAME);
+    if direct_manifest.is_file() {
+        return Some(direct_manifest);
+    }
+    let nested_manifest = bundles_dir.join(SHADER_BUNDLE_MANIFEST_NAME);
+    if nested_manifest.is_file() {
+        return Some(nested_manifest);
+    }
+    None
+}
+
+fn extract_shader_bundle_dir(
+    source_root: &Path,
+    manifest_path: &Path,
+    dir: &Path,
+) -> Result<(ShaderBundleManifest, Vec<(String, String, NamedTempFile)>)> {
+    let manifest = read_shader_bundle_manifest(manifest_path)?;
+    let source = if source_root.join("shader-replace").is_dir() {
+        source_root.join("shader-replace")
+    } else {
+        source_root.to_path_buf()
+    };
+    let mut missing = Vec::new();
+    let mut mismatched = Vec::new();
+    let mut staged = Vec::with_capacity(manifest.files.len());
+    for (name, expected_sha) in &manifest.files {
+        let src_file = source.join(name);
+        if !src_file.is_file() {
+            missing.push(name.clone());
+            continue;
+        }
+        let mut input = File::open(&src_file)
+            .with_context(|| format!("Shader dosyası okunamadı: '{}'", src_file.display()))?;
+        let mut output = NamedTempFile::new_in(dir)?;
+        let bytes = std::io::copy(
+            &mut std::io::Read::by_ref(&mut input).take(MAX_MEMBER + 1),
+            &mut output,
+        )?;
+        ensure!(bytes <= MAX_MEMBER, "{name} boyut limitini aşıyor");
+        output.seek(SeekFrom::Start(0))?;
+        let actual = hash(&mut output, MAX_MEMBER)?;
+        if !actual.eq_ignore_ascii_case(expected_sha) {
+            mismatched.push(name.clone());
+            continue;
+        }
+        output.as_file().sync_all()?;
+        staged.push((name.clone(), actual, output));
+    }
+    if !missing.is_empty() || !mismatched.is_empty() {
+        return Err(format_bundle_verification_error(
+            &missing,
+            &mismatched,
+            &source.display().to_string(),
+        ));
+    }
+    Ok((manifest, staged))
+}
+
+fn extract_shader_bundle_or_og_zip(
+    mut archive: impl Read + Seek,
+    dir: &Path,
+    expected_archive_sha: Option<&str>,
+) -> Result<(Option<String>, String, Vec<(String, String, NamedTempFile)>)> {
+    let actual_archive_sha = hash(&mut archive, MAX_DOWNLOAD)?;
+    if let Some(expected) = expected_archive_sha {
+        verify(&actual_archive_sha, expected, OG_VODKA_ZIP_ASSET)?;
+    }
+    archive.seek(SeekFrom::Start(0))?;
+    let mut zip = ZipArchive::new(&mut archive).context("Shader paketi (.zip) açılamadı")?;
+
+    let mut manifest_index = None;
+    for i in 0..zip.len() {
+        let name = zip.by_index(i)?.name().replace('\\', "/");
+        if name == SHADER_BUNDLE_MANIFEST_NAME
+            || name == format!("shader-replace/{SHADER_BUNDLE_MANIFEST_NAME}")
+        {
+            manifest_index = Some(i);
+            break;
+        }
+    }
+
+    if let Some(idx) = manifest_index {
+        let mut text = String::new();
+        zip.by_index(idx)?
+            .take(1024 * 1024)
+            .read_to_string(&mut text)
+            .context("Arşiv içindeki redline-shader-bundle.json okunamadı")?;
+        let manifest: ShaderBundleManifest = serde_json::from_str(&text)
+            .context("Arşiv içindeki redline-shader-bundle.json geçersiz JSON")?;
+        validate_bundle_manifest(&manifest)?;
+
+        let mut lookup_map = HashMap_like();
+        for i in 0..zip.len() {
+            let entry = zip.by_index(i)?;
+            if entry.is_dir() {
+                continue;
+            }
+            let norm = entry.name().replace('\\', "/");
+            let file_name = norm.strip_prefix("shader-replace/").unwrap_or(&norm);
+            if valid_shader_filename(file_name) {
+                lookup_map.entry(file_name.to_ascii_lowercase()).or_insert(i);
+            }
+        }
+
+        let mut missing = Vec::new();
+        let mut mismatched = Vec::new();
+        let mut staged = Vec::with_capacity(manifest.files.len());
+        for (name, expected_sha) in &manifest.files {
+            let Some(&entry_idx) = lookup_map.get(&name.to_ascii_lowercase()) else {
+                missing.push(name.clone());
+                continue;
+            };
+            let mut entry = zip.by_index(entry_idx)?;
+            let mut output = NamedTempFile::new_in(dir)?;
+            let bytes = std::io::copy(&mut entry.by_ref().take(MAX_MEMBER + 1), &mut output)?;
+            ensure!(bytes <= MAX_MEMBER, "{name} boyut limitini aşıyor");
+            output.seek(SeekFrom::Start(0))?;
+            let actual = hash(&mut output, MAX_MEMBER)?;
+            if !actual.eq_ignore_ascii_case(expected_sha) {
+                mismatched.push(name.clone());
+                continue;
+            }
+            output.as_file().sync_all()?;
+            staged.push((name.clone(), actual, output));
+        }
+        if !missing.is_empty() || !mismatched.is_empty() {
+            return Err(format_bundle_verification_error(
+                &missing,
+                &mismatched,
+                &manifest.bundle_id,
+            ));
+        }
+        return Ok((Some(manifest.version), actual_archive_sha, staged));
+    }
+
+    drop(zip);
+    archive.seek(SeekFrom::Start(0))?;
+    let (sha, staged) = extract_og_shaders(archive, dir, None)?;
+    Ok((None, sha, staged))
+}
+
+#[allow(non_snake_case)]
+fn HashMap_like() -> std::collections::HashMap<String, usize> {
+    std::collections::HashMap::new()
+}
+
 fn valid_shader_entry_name(entry_name: &str) -> Option<String> {
     let normalized = entry_name.replace('\\', "/");
     let name = normalized.strip_prefix("shader-replace/")?;
-    if name.is_empty()
-        || name.starts_with('.')
-        || name.contains('/')
-        || name.contains("..")
-        || !name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
-    {
+    if !valid_shader_filename(name) {
         return None;
     }
     Some(name.to_owned())
@@ -1698,29 +1978,96 @@ pub fn sync_latest_shaders(
         });
     }
 
-    // 2. Optional local backup zip or folder via LARP_SHADER_ARCHIVE_PATH.
-    if let Some(local_raw) = std::env::var_os("LARP_SHADER_ARCHIVE_PATH").filter(|v| !v.is_empty()) {
-        let local_path = PathBuf::from(local_raw);
+    // 2. Auto-discovered local Redline shader bundle beside redline.exe,
+    //    or explicit LARP_SHADER_ARCHIVE_PATH (zip or folder).
+    let explicit_local = std::env::var_os("LARP_SHADER_ARCHIVE_PATH")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from);
+    let local_source = explicit_local.clone().or_else(|| find_local_shader_bundle(root));
+    if let Some(local_path) = local_source {
+        let is_explicit = explicit_local.is_some();
         let made = !dir.exists();
         fs::create_dir_all(&dir)?;
         let result = (|| {
-            on_progress(&format!("Verifying local {tag} shaders…"), 0, None);
-            if local_path.is_dir() {
-                let hashes = pack_hashes.as_ref().ok_or_else(|| {
-                    anyhow!(
-                        "Cannot verify local shader folder '{}': scripts/shader-pack.sha256 is missing",
-                        local_path.display()
-                    )
-                })?;
-                install_local_shader_folder(root, &local_path, &dir, tag.clone(), hashes, previous.as_ref())
+            on_progress("Verifying local shader bundle…", 0, None);
+            if local_path.is_file()
+                && local_path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.eq_ignore_ascii_case(SHADER_BUNDLE_MANIFEST_NAME))
+            {
+                let bundle_dir = local_path.parent().unwrap_or(root);
+                let (manifest, staged) = extract_shader_bundle_dir(bundle_dir, &local_path, &dir)?;
+                let archive_id = format!("bundle:{}", manifest.bundle_id);
+                if !check_bundle_overwrite_guard(
+                    root,
+                    &dir,
+                    &manifest.version,
+                    &archive_id,
+                    previous.as_ref(),
+                    false,
+                )? {
+                    return Ok(ShaderSyncOutcome::UpToDate {
+                        tag: manifest.version,
+                        count: staged.len(),
+                    });
+                }
+                check_cancel()?;
+                on_progress(&format!("Installing shader bundle {}…", manifest.version), 0, None);
+                install_extracted_shaders(root, &dir, manifest.version, archive_id, staged, previous.as_ref())
+            } else if local_path.is_dir() {
+                let manifest_path = local_path.join(SHADER_BUNDLE_MANIFEST_NAME);
+                if manifest_path.is_file() {
+                    let (manifest, staged) = extract_shader_bundle_dir(&local_path, &manifest_path, &dir)?;
+                    let archive_id = format!("bundle:{}", manifest.bundle_id);
+                    if !check_bundle_overwrite_guard(
+                        root,
+                        &dir,
+                        &manifest.version,
+                        &archive_id,
+                        previous.as_ref(),
+                        false,
+                    )? {
+                        return Ok(ShaderSyncOutcome::UpToDate {
+                            tag: manifest.version,
+                            count: staged.len(),
+                        });
+                    }
+                    check_cancel()?;
+                    on_progress(&format!("Installing shader bundle {}…", manifest.version), 0, None);
+                    install_extracted_shaders(root, &dir, manifest.version, archive_id, staged, previous.as_ref())
+                } else {
+                    let hashes = pack_hashes.as_ref().ok_or_else(|| {
+                        anyhow!(
+                            "Yerel shader klasörü '{}' doğrulanamadı: redline-shader-bundle.json veya scripts/shader-pack.sha256 bulunamadı.",
+                            local_path.display()
+                        )
+                    })?;
+                    install_local_shader_folder(root, &local_path, &dir, tag.clone(), hashes, previous.as_ref())
+                }
             } else {
                 let file = File::open(&local_path).with_context(|| {
-                    format!("Opening LARP_SHADER_ARCHIVE_PATH '{}'", local_path.display())
+                    format!("Shader bundle arşivi açılamadı: '{}'", local_path.display())
                 })?;
-                let (archive_sha, staged) = extract_og_shaders(file, &dir, Some(&expected_sha))?;
+                let (bundle_tag, archive_sha, staged) =
+                    extract_shader_bundle_or_og_zip(file, &dir, if is_explicit { None } else { None })?;
+                let resolved_tag = bundle_tag.unwrap_or_else(|| tag.clone());
+                if !check_bundle_overwrite_guard(
+                    root,
+                    &dir,
+                    &resolved_tag,
+                    &archive_sha,
+                    previous.as_ref(),
+                    false,
+                )? {
+                    return Ok(ShaderSyncOutcome::UpToDate {
+                        tag: resolved_tag,
+                        count: staged.len(),
+                    });
+                }
                 check_cancel()?;
-                on_progress(&format!("Installing local {tag} shaders…"), 0, None);
-                install_extracted_shaders(root, &dir, tag.clone(), archive_sha, staged, previous.as_ref())
+                on_progress(&format!("Installing local shader bundle {resolved_tag}…"), 0, None);
+                install_extracted_shaders(root, &dir, resolved_tag, archive_sha, staged, previous.as_ref())
             }
         })();
         if result.is_err() && made {
@@ -2149,6 +2496,111 @@ mod tests {
         assert!(dir_matches_hashes(&shaders, &hashes));
         fs::write(shaders.join("0001.compute.dxil"), b"tampered").unwrap();
         assert!(!dir_matches_hashes(&shaders, &hashes));
+    }
+
+    fn write_test_bundle_zip(path: &Path, version: &str, files: &[(&str, &[u8])], manifest_files: &[(&str, String)]) {
+        use zip::write::SimpleFileOptions;
+        let file = File::create(path).unwrap();
+        let mut writer = zip::ZipWriter::new(file);
+        let opts = SimpleFileOptions::default();
+        let mut map = BTreeMap::new();
+        for (name, sha) in manifest_files {
+            map.insert((*name).to_owned(), sha.clone());
+        }
+        let manifest = ShaderBundleManifest {
+            schema_version: SHADER_BUNDLE_SCHEMA_VERSION,
+            bundle_id: format!("redline-test-{version}"),
+            version: version.to_owned(),
+            files: map,
+        };
+        writer.start_file(SHADER_BUNDLE_MANIFEST_NAME, opts).unwrap();
+        writer
+            .write_all(serde_json::to_string_pretty(&manifest).unwrap().as_bytes())
+            .unwrap();
+        for (name, body) in files {
+            writer.start_file(format!("shader-replace/{name}"), opts).unwrap();
+            writer.write_all(body).unwrap();
+        }
+        writer.finish().unwrap();
+    }
+
+    #[test]
+    fn shader_bundle_zip_auto_installs_detects_and_protects_overwrite() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let body = b"valid-dxil-bundle-bytes";
+        let sha = hash(std::io::Cursor::new(body), MAX_MEMBER).unwrap();
+
+        // Simulate clean Windows 11 directory with a bundled shader-bundle.zip beside redline.exe.
+        let bundle_zip = root.join("shader-bundle.zip");
+        write_test_bundle_zip(
+            &bundle_zip,
+            "v1.0.0",
+            &[("0001.compute.dxil", body)],
+            &[("0001.compute.dxil", sha.clone())],
+        );
+        assert_eq!(find_local_shader_bundle(root), Some(bundle_zip.clone()));
+
+        let outcome = sync_latest_shaders(root, |_, _, _| {}, || Ok(())).unwrap();
+        assert_eq!(
+            outcome,
+            ShaderSyncOutcome::Updated {
+                previous_tag: None,
+                tag: "v1.0.0".to_owned(),
+                count: 1,
+                removed: 0,
+            }
+        );
+        assert!(has_local_shaders(&root.join("shader-replace")));
+        assert_eq!(read_shader_manifest(root).unwrap().tag, "v1.0.0");
+
+        // Second run reports UpToDate without rewriting.
+        let outcome2 = sync_latest_shaders(root, |_, _, _| {}, || Ok(())).unwrap();
+        assert_eq!(
+            outcome2,
+            ShaderSyncOutcome::UpToDate {
+                tag: "v1.0.0".to_owned(),
+                count: 1,
+            }
+        );
+
+        // Uncontrolled overwrite with a different bundle version must be refused.
+        let body_v2 = b"different-v2-bytes";
+        let sha_v2 = hash(std::io::Cursor::new(body_v2), MAX_MEMBER).unwrap();
+        write_test_bundle_zip(
+            &bundle_zip,
+            "v0.9.9",
+            &[("0001.compute.dxil", body_v2)],
+            &[("0001.compute.dxil", sha_v2)],
+        );
+        let err = sync_latest_shaders(root, |_, _, _| {}, || Ok(())).unwrap_err();
+        assert!(err.to_string().contains("engellendi"), "{err}");
+        // Original verified file remains intact.
+        assert_eq!(fs::read(root.join("shader-replace/0001.compute.dxil")).unwrap(), body);
+    }
+
+    #[test]
+    fn shader_bundle_rejects_missing_and_corrupt_files_clearly() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("shader-replace");
+        fs::create_dir_all(&dir).unwrap();
+        let bad_zip = temp.path().join("bad-bundle.zip");
+        let good_sha = hash(std::io::Cursor::new(b"expected"), MAX_MEMBER).unwrap();
+        write_test_bundle_zip(
+            &bad_zip,
+            "v1.0.0",
+            &[("corrupt.compute.dxil", b"tampered")],
+            &[
+                ("corrupt.compute.dxil", good_sha.clone()),
+                ("missing.compute.dxil", good_sha),
+            ],
+        );
+        let err = extract_shader_bundle_or_og_zip(File::open(&bad_zip).unwrap(), &dir, None).unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains("1 eksik"), "{msg}");
+        assert!(msg.contains("missing.compute.dxil"), "{msg}");
+        assert!(msg.contains("1 bozuk/SHA-256 uyumsuz"), "{msg}");
+        assert!(msg.contains("corrupt.compute.dxil"), "{msg}");
     }
 
     #[test]

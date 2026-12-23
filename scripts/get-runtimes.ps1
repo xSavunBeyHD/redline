@@ -22,6 +22,7 @@ param(
     [string[]]$Components = @('Shaders', 'D3D12', 'DLSS', 'Streamline', 'MFG', 'FSR', 'XeSS', 'SDL3'),
     [string]$ShaderArchivePath = $env:LARP_SHADER_ARCHIVE_PATH,
     [string]$ShaderUrl = $env:LARP_SHADER_URL,
+    [switch]$ForceShaderReplace,
     [switch]$Help
 )
 
@@ -216,13 +217,60 @@ $OgVodkaPinnedTag = 'v0.8.1'
 $OgVodkaPinnedZipUrl = 'https://github.com/skuza-oss/vodka/releases/download/v0.8.1/vodka-win64.zip'
 $OgVodkaPinnedZipSha256 = 'e12bd35aa927ef22825e6ae130b85f83de66baf06bf6e869c755f0d3662de040'
 
+function Find-LocalShaderBundle {
+    param([string]$DestRoot)
+
+    $directZip = Join-Path $DestRoot 'shader-bundle.zip'
+    if (Test-Path -LiteralPath $directZip -PathType Leaf) { return $directZip }
+    $bundlesDir = Join-Path $DestRoot 'shader-bundles'
+    if (Test-Path -LiteralPath $bundlesDir -PathType Container) {
+        $latestZip = Get-ChildItem -LiteralPath $bundlesDir -Filter '*.zip' -File -ErrorAction SilentlyContinue |
+            Sort-Object Name -Descending | Select-Object -First 1
+        if ($latestZip) { return $latestZip.FullName }
+    }
+    $directManifest = Join-Path $DestRoot 'redline-shader-bundle.json'
+    if (Test-Path -LiteralPath $directManifest -PathType Leaf) { return $directManifest }
+    $nestedManifest = Join-Path $bundlesDir 'redline-shader-bundle.json'
+    if (Test-Path -LiteralPath $nestedManifest -PathType Leaf) { return $nestedManifest }
+    return $null
+}
+
+function Test-BundleOverwriteGuard {
+    param(
+        [string]$DestRoot,
+        [string]$Folder,
+        [object]$PrevManifest,
+        [string]$IncomingVersion,
+        [string]$IncomingArchiveSha,
+        [switch]$Force
+    )
+
+    if (-not $PrevManifest -or -not $PrevManifest.files) { return $true }
+    $allOk = $true
+    foreach ($prop in $PrevManifest.files.PSObject.Properties) {
+        if (Get-VerificationError (Join-Path $Folder $prop.Name) "$($prop.Value)" $null) {
+            $allOk = $false
+            break
+        }
+    }
+    if (-not $allOk) { return $true }
+    if ($PrevManifest.tag -eq $IncomingVersion -and "$($PrevManifest.archiveSha256)".ToLowerInvariant() -eq $IncomingArchiveSha.ToLowerInvariant()) {
+        return $false
+    }
+    if (-not $Force -and $PrevManifest.tag -ne $IncomingVersion) {
+        throw "Mevcut shader-replace/ klasoru '$($PrevManifest.tag)' surumuyle dogrulanmis durumda; '$IncomingVersion' paketinin otomatik uzerine yazilmasi engellendi. Surum degistirmek icin -ForceShaderReplace kullanin."
+    }
+    return $true
+}
+
 function Sync-PinnedOgVodkaShaders {
     param(
         [string]$DestRoot,
         [string]$Folder,
         [array]$FallbackFiles,
         [string]$ArchiveOverride,
-        [string]$UrlOverride
+        [string]$UrlOverride,
+        [switch]$Force
     )
 
     $tag = $OgVodkaPinnedTag
@@ -234,7 +282,7 @@ function Sync-PinnedOgVodkaShaders {
     if (Test-Path -LiteralPath $manifestPath -PathType Leaf) {
         try { $prevManifest = Get-Content -LiteralPath $manifestPath -Raw -Encoding UTF8 | ConvertFrom-Json } catch { }
     }
-    if ($prevManifest -and $prevManifest.tag -eq $tag -and "$($prevManifest.archiveSha256)".ToLowerInvariant() -eq $expectedZipSha -and $prevManifest.files) {
+    if ($prevManifest -and $prevManifest.files) {
         $allOk = $true
         foreach ($prop in $prevManifest.files.PSObject.Properties) {
             if (Get-VerificationError (Join-Path $Folder $prop.Name) "$($prop.Value)" $null) {
@@ -243,8 +291,11 @@ function Sync-PinnedOgVodkaShaders {
             }
         }
         if ($allOk) {
-            Write-Host "Pinned $tag replacement shaders are already verified in '$Folder'."
-            return
+            $candidate = if ($ArchiveOverride) { $ArchiveOverride } else { Find-LocalShaderBundle $DestRoot }
+            if (-not $candidate -or ($prevManifest.tag -eq $tag -and "$($prevManifest.archiveSha256)".ToLowerInvariant() -eq $expectedZipSha)) {
+                Write-Host "Replacement shaders ($($prevManifest.tag)) are already verified in '$Folder'."
+                return
+            }
         }
     }
     if ($FallbackFiles -and $FallbackFiles.Count -gt 0) {
@@ -259,6 +310,63 @@ function Sync-PinnedOgVodkaShaders {
             Write-Host "Pinned $tag replacement shaders are already verified in '$Folder' (shader-pack.sha256)."
             return
         }
+    }
+
+    # 2. Auto-discover local Redline shader bundle beside redline.exe or use -ShaderArchivePath.
+    if (-not $ArchiveOverride) {
+        $ArchiveOverride = Find-LocalShaderBundle $DestRoot
+    }
+    if ($ArchiveOverride -and (Test-Path -LiteralPath $ArchiveOverride -PathType Leaf) -and ([IO.Path]::GetFileName($ArchiveOverride).ToLowerInvariant() -eq 'redline-shader-bundle.json')) {
+        $bundleJson = Get-Content -LiteralPath $ArchiveOverride -Raw -Encoding UTF8 | ConvertFrom-Json
+        if ($bundleJson.schemaVersion -ne 1 -or -not $bundleJson.bundleId -or -not $bundleJson.version -or -not $bundleJson.files) {
+            throw "Gecersiz shader bundle manifest: '$ArchiveOverride' (schemaVersion=1, bundleId, version, files gerekli)."
+        }
+        $archiveId = "bundle:$($bundleJson.bundleId)"
+        if (-not (Test-BundleOverwriteGuard -DestRoot $DestRoot -Folder $Folder -PrevManifest $prevManifest -IncomingVersion "$($bundleJson.version)" -IncomingArchiveSha $archiveId -Force:$Force)) {
+            Write-Host "Shader bundle '$($bundleJson.version)' is already verified in '$Folder'."
+            return
+        }
+        $srcBase = Split-Path -Parent $ArchiveOverride
+        $srcDir = if (Test-Path -LiteralPath (Join-Path $srcBase 'shader-replace') -PathType Container) { Join-Path $srcBase 'shader-replace' } else { $srcBase }
+        $missing = New-Object Collections.Generic.List[string]
+        $mismatched = New-Object Collections.Generic.List[string]
+        $extracted = [ordered]@{}
+        $hasDxil = $false
+        foreach ($prop in $bundleJson.files.PSObject.Properties) {
+            $name = $prop.Name
+            $sha = "$($prop.Value)".ToLowerInvariant()
+            if (-not $name -or $name.StartsWith('.') -or $name.Contains('/') -or $name.Contains('\') -or $name.Contains('..')) {
+                throw "Shader bundle icinde gecersiz dosya adi: '$name'."
+            }
+            $filePath = Join-Path $srcDir $name
+            if (-not (Test-Path -LiteralPath $filePath -PathType Leaf)) { $missing.Add($name); continue }
+            if (Get-VerificationError $filePath $sha $null) { $mismatched.Add($name); continue }
+            $extracted[$name] = $sha
+            if ($name.ToLowerInvariant().EndsWith('.dxil')) { $hasDxil = $true }
+        }
+        if ($missing.Count -gt 0 -or $mismatched.Count -gt 0) {
+            $parts = @()
+            if ($missing.Count -gt 0) { $parts += "$($missing.Count) eksik ($(($missing | Select-Object -First 5) -join ', '))" }
+            if ($mismatched.Count -gt 0) { $parts += "$($mismatched.Count) bozuk/SHA-256 uyumsuz ($(($mismatched | Select-Object -First 5) -join ', '))" }
+            throw "Shader bundle dogrulamasi basarisiz ($($bundleJson.bundleId)): $($parts -join '; '). Mevcut dosyalariniz korundu."
+        }
+        if (-not $hasDxil) { throw "Shader bundle '$($bundleJson.bundleId)' icinde hic .dxil dosyasi yok." }
+        if (-not $PSCmdlet.ShouldProcess($Folder, "Install verified shader bundle $($bundleJson.version)")) { return }
+        [IO.Directory]::CreateDirectory($Folder) | Out-Null
+        foreach ($name in $extracted.Keys) {
+            $target = Join-Path $Folder $name
+            $part = "$target.$([guid]::NewGuid().ToString('N')).part"
+            try {
+                [IO.File]::Copy((Join-Path $srcDir $name), $part)
+                if ([IO.File]::Exists($target)) { [IO.File]::Replace($part, $target, [NullString]::Value) } else { [IO.File]::Move($part, $target) }
+            } finally {
+                [IO.File]::Delete($part)
+            }
+        }
+        $manifestObj = [ordered]@{ tag = "$($bundleJson.version)"; archiveSha256 = $archiveId; files = $extracted }
+        Set-Content -LiteralPath $manifestPath -Value (($manifestObj | ConvertTo-Json -Depth 4) + "`n") -Encoding utf8
+        Write-Host "Installed verified shader bundle '$($bundleJson.version)' ($($extracted.Count) files) into '$Folder'."
+        return
     }
 
     # 2. Optional local backup folder via LARP_SHADER_ARCHIVE_PATH.
@@ -418,7 +526,7 @@ try {
         $runtime = $runtimes[$component]
         $folder = if ($runtime.Folder) { Join-Path $Destination $runtime.Folder } else { $Destination }
         if ($runtime.PinnedOgVodka) {
-            Sync-PinnedOgVodkaShaders -DestRoot $Destination -Folder $folder -FallbackFiles $runtime.Files -ArchiveOverride $ShaderArchivePath -UrlOverride $ShaderUrl
+            Sync-PinnedOgVodkaShaders -DestRoot $Destination -Folder $folder -FallbackFiles $runtime.Files -ArchiveOverride $ShaderArchivePath -UrlOverride $ShaderUrl -Force:$ForceShaderReplace
             continue
         }
         if (-not $runtime.Files) { throw "$($runtime.Label): no file list (shader-pack.sha256 is missing beside this script)." }

@@ -291,9 +291,11 @@ async function runRuntimeAction(act: string, id?: string): Promise<void> {
   }
   const larpExe = state.config.paths.larpExe
   const selection = await open({
-    title: t('Import runtime files'),
-    multiple: true,
-    filters: [{ name: t('Runtime files'), extensions: ['dll', 'zip', 'nupkg', 'txt'] }],
+    title: id === 'shaders' ? t('Import shader bundle') : t('Import runtime files'),
+    multiple: id !== 'shaders',
+    filters: id === 'shaders'
+      ? [{ name: t('Redline shader bundle'), extensions: ['zip', 'json'] }]
+      : [{ name: t('Runtime files'), extensions: ['dll', 'zip', 'nupkg', 'txt'] }],
   })
   const files = Array.isArray(selection) ? selection : selection ? [selection] : []
   if (!id || !files.length || state.runtimeBusy || state.runtimeAuto?.active || state.setupBusy || state.updateInstalling || isBusyProcess() ||

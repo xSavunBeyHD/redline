@@ -217,6 +217,45 @@ fn face_rig_supported(amd: bool, wine: bool, wave: u32, null: u32, heap_view: u3
     amd && wine && wave == 64 && null == 999_999 && heap_view == 606_783
 }
 
+// v0.9.0 shadow-stripe guard on AMD Windows:
+// - `6f225b641c5b0708.compute` (added in v0.9.0) is skipped on AMD Windows.
+// - `b1eb5db361c10621.compute` and `c07823591d4c66c0.compute` exist in both
+//   clean (v0.6.1/v0.8.1) and broken (v0.9.0) packs; on AMD Windows we skip
+//   unmatched variants so the translator output is used instead of drawing
+//   16x16 horizontal shadow stripes. Set LARP_SHADOW_REPLACE_FILTER=0 to disable.
+const SHADOW_STRIPE_V090_EXTRA: ReplacementKey = (ReplacementHash(0x6f22_5b64_1c5b_0708), "compute");
+const SHADOW_CLEAN_BLAKE3: &[(ReplacementKey, &str)] = &[
+    (
+        (ReplacementHash(0xb1eb_5db3_61c1_0621), "compute"),
+        "d15d90310b14c33f04100a1da494fe003bbe0cf8cc645d6cdf7cc84590fd6c28",
+    ),
+    (
+        (ReplacementHash(0xc078_2359_1d4c_66c0), "compute"),
+        "df722e162f311ecf347505cf38577d7cb9ae93603f12b2e0b0a118dbff520116",
+    ),
+];
+
+fn shadow_filter_enabled() -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| {
+        std::env::var("LARP_SHADOW_REPLACE_FILTER").map_or(true, |v| v.trim() != "0")
+    })
+}
+
+fn shadow_replacement_blocked(key: &ReplacementKey, raw_bytes: &[u8], amd_windows: bool, enabled: bool) -> bool {
+    if !amd_windows || !enabled {
+        return false;
+    }
+    if *key == SHADOW_STRIPE_V090_EXTRA {
+        return true;
+    }
+    let Some((_, expected)) = SHADOW_CLEAN_BLAKE3.iter().find(|(k, _)| k == key) else {
+        return false;
+    };
+    let actual = blake3::hash(raw_bytes).to_hex();
+    actual.as_str() != *expected
+}
+
 fn active_key(key: ReplacementKey) -> bool {
     if key == FACE_RIG {
         return face_rig_supported(
@@ -226,6 +265,13 @@ fn active_key(key: ReplacementKey) -> bool {
             larp_shader::emit::view_heap_limit(),
             larp_shader::emit::heap_view_slot(),
         );
+    }
+    if key == SHADOW_STRIPE_V090_EXTRA
+        && shadow_filter_enabled()
+        && larp_shader::emit::host_is_amd()
+        && !crate::host::on_wine()
+    {
+        return false;
     }
     true
 }
@@ -624,6 +670,17 @@ fn load_bytes(name: &str, path: PathBuf, mut bytes: Vec<u8>) -> Result<(Replacem
             "not named <16 lower-case hex digits>.<vertex|pixel|compute|mesh>.dxil (or .views, a declaration)".to_owned()
         );
     };
+    let repl_key = (hash, stage);
+    if shadow_replacement_blocked(
+        &repl_key,
+        &bytes,
+        larp_shader::emit::host_is_amd() && !crate::host::on_wine(),
+        shadow_filter_enabled(),
+    ) {
+        return Err(
+            "known v0.9.0 RDNA shadow-stripe shader variant; falling back to translation (LARP_SHADOW_REPLACE_FILTER=0 disables)".to_owned(),
+        );
+    }
     let c = Container::parse(&bytes).map_err(|e| format!("its container does not parse ({e})"))?;
     if c.size != bytes.len() {
         return Err(format!("{} bytes, its container {}", bytes.len(), c.size));
@@ -1124,5 +1181,31 @@ mod tests {
         for invalid in ["0000CAED66EEA3B1", "0000caed66eea3", "0000caed66eea3bZ"] {
             assert!(ReplacementHash::parse(invalid).is_none());
         }
+    }
+
+    #[test]
+    fn shadow_stripe_guard_blocks_only_unmatched_amd_windows_variants() {
+        let extra = super::SHADOW_STRIPE_V090_EXTRA;
+        assert!(super::shadow_replacement_blocked(&extra, b"any", true, true));
+        assert!(!super::shadow_replacement_blocked(&extra, b"any", false, true));
+        assert!(!super::shadow_replacement_blocked(&extra, b"any", true, false));
+
+        let b1eb = (ReplacementHash(0xb1eb_5db3_61c1_0621), "compute");
+        let c078 = (ReplacementHash(0xc078_2359_1d4c_66c0), "compute");
+        for (name, key) in [
+            ("b1eb5db361c10621.compute.dxil", b1eb),
+            ("c07823591d4c66c0.compute.dxil", c078),
+        ] {
+            let p = PathBuf::from(r"G:\victory_ports\redline\shader-replace").join(name);
+            if let Ok(raw) = std::fs::read(&p) {
+                assert!(!super::shadow_replacement_blocked(&key, &raw, true, true), "{name} should be allowed");
+            }
+            assert!(super::shadow_replacement_blocked(&key, b"bad-v090-bytes", true, true));
+            assert!(!super::shadow_replacement_blocked(&key, b"bad-v090-bytes", true, false));
+            assert!(!super::shadow_replacement_blocked(&key, b"bad-v090-bytes", false, true));
+        }
+
+        let other = (ReplacementHash(0x1111_2222_3333_4444), "compute");
+        assert!(!super::shadow_replacement_blocked(&other, b"any", true, true));
     }
 }
