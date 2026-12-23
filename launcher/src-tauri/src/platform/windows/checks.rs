@@ -677,6 +677,7 @@ pub(crate) fn run_checks(config: &Config, root: &Path, console: &str, texture: &
     checks.push(check_controllers(&procs));
     checks.extend(check_overlays(&procs));
     checks.push(check_memory(&facts, &config.paths.cache_dir));
+    checks.push(crate::pcsetup::large_pages::check_large_pages());
     checks
 }
 
@@ -686,6 +687,7 @@ pub(crate) enum SetupFix<'a> {
     GpuPref(&'a Path),
     Shaders,
     Defender,
+    LargePages,
 }
 
 // An explicit fix can arrive independently of the last automatic check.
@@ -698,6 +700,7 @@ pub(crate) fn setup_fix<'a>(id: &str, exe: &'a Path) -> Result<SetupFix<'a>> {
         "gpupref" => Ok(SetupFix::GpuPref(setup_runner(exe)?)),
         "shaders" => Ok(SetupFix::Shaders),
         "defender" => Ok(SetupFix::Defender),
+        "largepages" => Ok(SetupFix::LargePages),
         other => bail!("Nothing to apply for {other}"),
     }
 }
@@ -745,6 +748,7 @@ pub(crate) fn apply(id: &str, config: &Config, root: &Path) -> Result<String> {
             &crate::pcsetup::rdna::base(),
             facts().vendor == 0x1002,
         ),
+        SetupFix::LargePages => crate::pcsetup::large_pages::apply_enable(),
     }
 }
 

@@ -18,6 +18,7 @@ use serde::Serialize;
 use crate::config::Config;
 
 pub(crate) mod dxr;
+pub(crate) mod large_pages;
 pub(crate) mod pagefile;
 #[cfg(windows)]
 pub(crate) mod rdna;

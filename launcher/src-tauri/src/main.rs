@@ -1199,6 +1199,11 @@ fn main() {
         std::process::exit(platform::review::helper_main(&args));
     }
     #[cfg(windows)]
+    if std::env::args_os().nth(1).as_deref() == Some(pcsetup::large_pages::HELPER_ARG.as_ref()) {
+        let sid = std::env::args_os().nth(2);
+        std::process::exit(pcsetup::large_pages::helper_main(sid.as_deref()));
+    }
+    #[cfg(windows)]
     if std::env::args_os().nth(1).as_deref() == Some("--playtest-plan".as_ref()) {
         if let Err(error) = process::export_playtest_plan() {
             eprintln!("{error:#}");

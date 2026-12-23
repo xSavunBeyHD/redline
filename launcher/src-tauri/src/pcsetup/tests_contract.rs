@@ -148,5 +148,9 @@ fn only_system_fix_ids_are_authorized_and_only_two_require_a_runner() {
             setup_fix("shaders", &invalid),
             Ok(SetupFix::Shaders)
         ));
+        assert!(matches!(
+            setup_fix("largepages", &invalid),
+            Ok(SetupFix::LargePages)
+        ));
     }
 }
