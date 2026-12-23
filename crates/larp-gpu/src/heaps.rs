@@ -963,6 +963,45 @@ const OVER_BUDGET_IDLE_MS: u64 = 250;
 const LIST_BUFFER_IDLE_MS: u64 = 1_000;
 /// Max empty card heaps dropped per sweep when tight and at/above target (but under OS budget).
 const TIGHT_TRIM_BATCH: usize = 4;
+/// Idle threshold for empty PC-memory spare heaps (Upload/ReadBack/Shared) on <=16 GiB RAM systems.
+/// Adapted from ka1qux/clancy-larp (CLANCY_SPARE_TRIM, originally skuza-oss/vodka), GPL-3.0-or-later.
+const PC_SPARE_IDLE_MS: u64 = 5_000;
+/// Host RAM threshold at or below which idle PC-memory spares are trimmed (`LARP_SPARE_TRIM`).
+const LOW_RAM_BYTES: u64 = 16 * 1024 * 1024 * 1024;
+const PC_KINDS: [Kind; 3] = [Kind::Upload, Kind::ReadBack, Kind::Shared];
+
+/// Whether `LARP_SPARE_TRIM` is enabled (default on; `0`/`off`/`false`/`no` disables).
+/// Adapted from ka1qux/clancy-larp (`CLANCY_SPARE_TRIM`, GPL-3.0-or-later) and skuza-oss/vodka.
+fn spare_trim_enabled_from(val: Option<&str>) -> bool {
+    !val.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"))
+}
+
+fn spare_trim_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| spare_trim_enabled_from(std::env::var("LARP_SPARE_TRIM").ok().as_deref()))
+}
+
+fn low_ram_host() -> bool {
+    static LOW: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *LOW.get_or_init(|| {
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+            let mut status = MEMORYSTATUSEX { dwLength: size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
+            // SAFETY: dwLength initialized to struct size.
+            let total = if unsafe { GlobalMemoryStatusEx(&mut status) } != 0 { status.ullTotalPhys } else { 0 };
+            total > 0 && total <= LOW_RAM_BYTES
+        }
+        #[cfg(not(windows))]
+        {
+            false
+        }
+    })
+}
+
+fn should_trim_pc_spare(low_ram: bool, spare_trim: bool, empty_since: Option<u64>, now: u64) -> bool {
+    spare_trim && low_ram && spare_idle_for(empty_since, now, PC_SPARE_IDLE_MS)
+}
 
 fn spare_idle_for(empty_since: Option<u64>, now: u64, idle_ms: u64) -> bool {
     empty_since.is_some_and(|since| now.saturating_sub(since) >= idle_ms)
@@ -978,17 +1017,18 @@ fn spare_idle(empty_since: Option<u64>, now: u64) -> bool {
 /// removal, so a racing allocation either gets the heap and clears its age
 /// or searches for another one.
 pub(crate) fn trim_idle_card_spare() {
-    // A texture waited for the driver's paging (`crate::cardmem`
-    // `take_urgent_trim`): every empty card heap goes now, not after 1 s.
-    // (taken only with figures: without them the request waits for a sweep
-    // that has some)
-    let Some(f) = crate::cardmem::figures() else { return };
-    let urgent = crate::cardmem::take_urgent_trim();
-    let over_budget = urgent || f.used > f.budget;
-    if !over_budget && (!crate::cardmem::tight_budget() || f.used < f.target()) {
+    if !spare_trim_enabled() {
         return;
     }
     let now = crate::host::now_ms();
+    let low_ram = low_ram_host();
+    let f = crate::cardmem::figures();
+    let urgent = f.is_some() && crate::cardmem::take_urgent_trim();
+    let over_budget = urgent || f.is_some_and(|f| f.used > f.budget);
+    let trim_card = f.is_some_and(|f| over_budget || (crate::cardmem::tight_budget() && f.used >= f.target()));
+    if !trim_card && !low_ram {
+        return;
+    }
     let idle_ms = if urgent {
         0
     } else if over_budget {
@@ -998,20 +1038,34 @@ pub(crate) fn trim_idle_card_spare() {
     };
     // Even an urgent trim must leave recently recycled list buffers alone.
     // Drop cold buffers before locking the heaps they may return pieces to.
-    if crate::perf_flags::trim_list_buffers() {
+    if trim_card && crate::perf_flags::trim_list_buffers() {
         crate::host::trim_idle_list_buffers(now, idle_ms.max(LIST_BUFFER_IDLE_MS));
     }
     let mut released: Vec<(Kind, Heap)> = Vec::new();
     {
         let mut pools = pools();
-        'kinds: for kind in CARD_KINDS {
-            for slot in &mut pools[kind as usize].heaps {
-                if slot.as_ref().is_some_and(|h| spare_idle_for(h.empty_since, now, idle_ms))
-                    && let Some(h) = slot.take()
-                {
-                    released.push((kind, h));
-                    if !over_budget && released.len() >= TIGHT_TRIM_BATCH {
-                        break 'kinds;
+        if trim_card {
+            'kinds: for kind in CARD_KINDS {
+                for slot in &mut pools[kind as usize].heaps {
+                    if slot.as_ref().is_some_and(|h| spare_idle_for(h.empty_since, now, idle_ms))
+                        && let Some(h) = slot.take()
+                    {
+                        released.push((kind, h));
+                        if !over_budget && released.len() >= TIGHT_TRIM_BATCH {
+                            break 'kinds;
+                        }
+                    }
+                }
+            }
+        }
+        if low_ram {
+            for kind in PC_KINDS {
+                for slot in &mut pools[kind as usize].heaps {
+                    if slot.as_ref().is_some_and(|h| should_trim_pc_spare(true, true, h.empty_since, now))
+                        && let Some(h) = slot.take()
+                    {
+                        released.push((kind, h));
+                        break;
                     }
                 }
             }
@@ -1025,6 +1079,20 @@ pub(crate) fn trim_idle_card_spare() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn spare_trim_flag_and_low_ram_pc_threshold() {
+        assert!(spare_trim_enabled_from(None));
+        assert!(spare_trim_enabled_from(Some("1")));
+        assert!(spare_trim_enabled_from(Some("on")));
+        assert!(!spare_trim_enabled_from(Some("0")));
+        assert!(!spare_trim_enabled_from(Some(" Off ")));
+        assert!(!should_trim_pc_spare(false, true, Some(0), PC_SPARE_IDLE_MS));
+        assert!(!should_trim_pc_spare(true, false, Some(0), PC_SPARE_IDLE_MS));
+        assert!(!should_trim_pc_spare(true, true, None, PC_SPARE_IDLE_MS));
+        assert!(!should_trim_pc_spare(true, true, Some(100), 100 + PC_SPARE_IDLE_MS - 1));
+        assert!(should_trim_pc_spare(true, true, Some(100), 100 + PC_SPARE_IDLE_MS));
+    }
 
     #[test]
     fn transient_memory_pressure_does_not_disable_a_pool_for_the_session() {

@@ -17,7 +17,8 @@ param(
     [string]$PgoDataDir = '',
     [switch]$PgoMerge,
     [switch]$PgoMergeOnly,
-    [string]$PgoProfile = ''
+    [string]$PgoProfile = '',
+    [switch]$PgoFatLto
 )
 
 $ErrorActionPreference = 'Stop'
@@ -158,6 +159,8 @@ if ($PgoMerge) {
 
 $rustFlags = '-C target-cpu=x86-64-v3'
 $pgoMode = 'off'
+$ltoMode = 'fat'
+$cguCount = '1'
 if ($PgoGenerate) {
     New-Item -ItemType Directory -Force -Path $PgoDataDir | Out-Null
     $pgoGenPath = $PgoDataDir.Replace('\', '/')
@@ -169,7 +172,11 @@ if ($PgoGenerate) {
     }
     $pgoUsePath = $PgoProfile.Replace('\', '/')
     $rustFlags = "-C target-cpu=x86-64-v3 -C profile-use=$pgoUsePath -C llvm-args=-pgo-warn-missing-function"
-    $pgoMode = "use ($PgoProfile)"
+    if (-not $PgoFatLto) {
+        $ltoMode = 'thin'
+        $cguCount = '16'
+    }
+    $pgoMode = "use ($PgoProfile, lto=$ltoMode, cgu=$cguCount)"
 }
 
 $destExe = Join-Path $OutDir $ExeName
@@ -195,15 +202,15 @@ if (-not $SkipBuild -and -not $LauncherOnly) {
     & $dxc -help | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "DXC failed to start at '$dxc'." }
     Write-Host "Using DXC: $dxc"
-    Write-Host "Building larp (x86-64-v3, fat LTO, cgu=1, pgo=$pgoMode), build ID: $buildId"
+    Write-Host "Building larp (x86-64-v3, lto=$ltoMode, cgu=$cguCount, pgo=$pgoMode), build ID: $buildId"
 
     Invoke-Build $repo @{
         DXC = $dxc
         RUSTFLAGS = $rustFlags
         CARGO_ENCODED_RUSTFLAGS = $null
         CARGO_TARGET_DIR = $TargetDir
-        CARGO_PROFILE_RELEASE_LTO = 'fat'
-        CARGO_PROFILE_RELEASE_CODEGEN_UNITS = '1'
+        CARGO_PROFILE_RELEASE_LTO = $ltoMode
+        CARGO_PROFILE_RELEASE_CODEGEN_UNITS = $cguCount
         REDLINE_BUILD_ID = $buildId
         VODKA_BUILD_ID = $buildId
     } { cargo build --release --locked -p larp --target $targetTriple }

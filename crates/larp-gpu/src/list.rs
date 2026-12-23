@@ -1719,6 +1719,72 @@ extern "system" fn copy_texture_region_x(
     copy_texture_region(this, dst, x, y, z, src, source_box);
 }
 
+/// Whether `LARP_RESOLVE_CHECK` is enabled (default on; `0`/`off`/`false`/`no` disables).
+/// Validates MSAA resolves before recording to prevent D3D12 faults / device removals.
+/// Adapted from ka1qux/clancy-larp (`CLANCY_RESOLVE_CHECK`), GPL-3.0-or-later.
+fn resolve_check_from(val: Option<&str>) -> bool {
+    !val.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"))
+}
+
+fn resolve_check() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = resolve_check_from(std::env::var("LARP_RESOLVE_CHECK").ok().as_deref());
+        tracing::info!(on, "resolves: MSAA resolve validation enabled (LARP_RESOLVE_CHECK)");
+        on
+    })
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ResolveDispatch {
+    Full,
+    Region { width: u64, height: u32 },
+}
+
+fn resolve_dispatch(
+    dst: &windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_DESC,
+    dst_sub: u32,
+    src: &windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_DESC,
+    src_sub: u32,
+) -> Result<ResolveDispatch, &'static str> {
+    use windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+    if dst.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D
+        || src.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D
+    {
+        return Err("resolve resource is not TEXTURE2D");
+    }
+    if src.SampleDesc.Count <= 1 {
+        return Err("resolve source is not multisampled");
+    }
+    if dst.SampleDesc.Count != 1 {
+        return Err("resolve destination is not single-sampled");
+    }
+    let dst_mips = u32::from(dst.MipLevels.max(1));
+    let src_mips = u32::from(src.MipLevels.max(1));
+    let dst_total = dst_mips.saturating_mul(u32::from(dst.DepthOrArraySize.max(1)));
+    let src_total = src_mips.saturating_mul(u32::from(src.DepthOrArraySize.max(1)));
+    if dst_sub >= dst_total || src_sub >= src_total {
+        return Err("resolve subresource index out of range");
+    }
+    let dst_mip = dst_sub % dst_mips;
+    let src_mip = src_sub % src_mips;
+    let dst_w = (dst.Width >> dst_mip.min(63)).max(1);
+    let dst_h = (dst.Height >> dst_mip.min(31)).max(1);
+    let src_w = (src.Width >> src_mip.min(63)).max(1);
+    let src_h = (src.Height >> src_mip.min(31)).max(1);
+    if (dst.Width, dst.Height) == (src.Width, src.Height)
+        && dst.DepthOrArraySize == src.DepthOrArraySize
+        && dst_mip == src_mip
+    {
+        Ok(ResolveDispatch::Full)
+    } else {
+        Ok(ResolveDispatch::Region {
+            width: dst_w.min(src_w),
+            height: dst_h.min(src_h),
+        })
+    }
+}
+
 extern "system" fn resolve(
     this: This,
     dst: This,
@@ -1745,6 +1811,33 @@ extern "system" fn resolve(
         if unlike(dst, src) {
             return;
         }
+        // SAFETY: both live textures own their descriptors.
+        let (a, b) = unsafe { (to.GetDesc(), from.GetDesc()) };
+        let dispatch = if resolve_check() {
+            match resolve_dispatch(&a, dst_sub, &b, src_sub) {
+                Ok(d) => d,
+                Err(reason) => {
+                    static ONCE: std::sync::Once = std::sync::Once::new();
+                    ONCE.call_once(|| {
+                        tracing::warn!(
+                            ?dst,
+                            dst_sub,
+                            ?src,
+                            src_sub,
+                            "resolves: skipping invalid resolve: {reason} (LARP_RESOLVE_CHECK; logged once)"
+                        );
+                    });
+                    return;
+                }
+            }
+        } else if (a.Width, a.Height) == (b.Width, b.Height) {
+            ResolveDispatch::Full
+        } else {
+            ResolveDispatch::Region {
+                width: a.Width.min(b.Width),
+                height: a.Height.min(b.Height),
+            }
+        };
         uses(list, dst, RESOLVE_DEST);
         uses(list, src, RESOLVE_SOURCE);
         crate::texture::host_written(dst);
@@ -1754,30 +1847,33 @@ extern "system" fn resolve(
         list.bump_indirect_epoch();
         // SAFETY: an open list and live textures; the region is inside both.
         unsafe {
-            let (a, b) = (to.GetDesc(), from.GetDesc());
             let format = if crate::resource::stands_in(dst) { a.Format } else { DXGI_FORMAT(format as i32) };
-            if (a.Width, a.Height) == (b.Width, b.Height) {
-                list.list
-                    .ResolveSubresource(to, dst_sub, from, src_sub, format);
-            } else if let Ok(list1) = list.list.cast::<ID3D12GraphicsCommandList1>() {
-                // The console clips a larger source to the destination.
-                let rect = RECT {
-                    left: 0,
-                    top: 0,
-                    right: a.Width.min(b.Width) as i32,
-                    bottom: a.Height.min(b.Height) as i32,
-                };
-                list1.ResolveSubresourceRegion(
-                    to,
-                    dst_sub,
-                    0,
-                    0,
-                    from,
-                    src_sub,
-                    Some(&rect),
-                    format,
-                    D3D12_RESOLVE_MODE_AVERAGE,
-                );
+            match dispatch {
+                ResolveDispatch::Full => {
+                    list.list
+                        .ResolveSubresource(to, dst_sub, from, src_sub, format);
+                }
+                ResolveDispatch::Region { width, height } => {
+                    if let Ok(list1) = list.list.cast::<ID3D12GraphicsCommandList1>() {
+                        let rect = RECT {
+                            left: 0,
+                            top: 0,
+                            right: width as i32,
+                            bottom: height as i32,
+                        };
+                        list1.ResolveSubresourceRegion(
+                            to,
+                            dst_sub,
+                            0,
+                            0,
+                            from,
+                            src_sub,
+                            Some(&rect),
+                            format,
+                            D3D12_RESOLVE_MODE_AVERAGE,
+                        );
+                    }
+                }
             }
         }
     }
@@ -3184,3 +3280,61 @@ pub(crate) fn submitted_as(this: This) -> This {
 
 #[cfg(test)]
 mod wait_tests;
+
+#[cfg(test)]
+mod resolve_tests {
+    use super::{ResolveDispatch, resolve_check_from, resolve_dispatch};
+    use windows::Win32::Graphics::Direct3D12::{
+        D3D12_RESOURCE_DESC, D3D12_RESOURCE_DIMENSION_BUFFER, D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+    };
+    use windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC;
+
+    fn tex2d(w: u64, h: u32, mips: u16, slices: u16, samples: u32) -> D3D12_RESOURCE_DESC {
+        D3D12_RESOURCE_DESC {
+            Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+            Width: w,
+            Height: h,
+            MipLevels: mips,
+            DepthOrArraySize: slices,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: samples, Quality: 0 },
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn resolve_check_defaults_on_and_respects_off_words() {
+        assert!(resolve_check_from(None));
+        assert!(resolve_check_from(Some("1")));
+        assert!(resolve_check_from(Some("on")));
+        assert!(!resolve_check_from(Some("0")));
+        assert!(!resolve_check_from(Some(" Off ")));
+        assert!(!resolve_check_from(Some("false")));
+        assert!(!resolve_check_from(Some("no")));
+    }
+
+    #[test]
+    fn resolve_dispatch_validates_and_bounds_region() {
+        let dst = tex2d(1920, 1080, 1, 1, 1);
+        let src = tex2d(1920, 1080, 1, 1, 4);
+        assert_eq!(resolve_dispatch(&dst, 0, &src, 0), Ok(ResolveDispatch::Full));
+
+        let smaller_dst = tex2d(1280, 720, 1, 1, 1);
+        assert_eq!(
+            resolve_dispatch(&smaller_dst, 0, &src, 0),
+            Ok(ResolveDispatch::Region { width: 1280, height: 720 })
+        );
+
+        let mip_dst = tex2d(1920, 1080, 2, 1, 1);
+        assert_eq!(
+            resolve_dispatch(&mip_dst, 1, &src, 0),
+            Ok(ResolveDispatch::Region { width: 960, height: 540 })
+        );
+
+        let buf = D3D12_RESOURCE_DESC { Dimension: D3D12_RESOURCE_DIMENSION_BUFFER, ..dst };
+        assert!(resolve_dispatch(&buf, 0, &src, 0).is_err());
+        assert!(resolve_dispatch(&dst, 0, &tex2d(1920, 1080, 1, 1, 1), 0).is_err());
+        assert!(resolve_dispatch(&src, 0, &src, 0).is_err());
+        assert!(resolve_dispatch(&dst, 1, &src, 0).is_err());
+        assert!(resolve_dispatch(&dst, 0, &src, 2).is_err());
+    }
+}
