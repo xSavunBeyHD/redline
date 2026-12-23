@@ -83,6 +83,7 @@ import {
   syncWindowMaxState,
   updateChrome,
   updatePaletteTrigger,
+  updateWinterBanner,
   updateSystemBadge,
   updateTopbarLiveChip,
 } from './shell'
@@ -239,6 +240,7 @@ function wireEvents(): void {
         applyThemeToDocument(state.config.theme)
         drawPaletteDrawer()
         updatePaletteTrigger()
+        updateWinterBanner()
         if (state.changedOnly) drawSettingsTabContent()
         await saveConfig(t('Color Theme'))
       }

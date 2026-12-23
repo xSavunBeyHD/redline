@@ -19,6 +19,175 @@
   --rl-card: #161b26;
 }
 
+:root[data-theme="winter"] {
+  --rl-card: #141d2b;
+  --rl-stripe: #e11d48;
+  --rl-crimson: #f5c469;
+}
+
+:root[data-theme="winter"] .rl-frame::before {
+  background: linear-gradient(
+    90deg,
+    #e11d48 0%,
+    #f5c469 26%,
+    rgba(226, 238, 255, 0.72) 56%,
+    transparent 90%
+  );
+}
+
+/* ----------------------------------------------------- subtle CSS snowfall */
+.rl-snow {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 3;
+  display: none;
+}
+
+:root[data-theme="winter"] .rl-snow {
+  display: block;
+}
+
+.rl-flake {
+  position: absolute;
+  top: -12px;
+  left: var(--x, 50%);
+  width: var(--s, 4px);
+  height: var(--s, 4px);
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(240, 247, 255, 0.9) 0%, rgba(200, 222, 255, 0.28) 65%, transparent 100%);
+  opacity: var(--o, 0.5);
+  will-change: transform;
+  animation: rl-snowfall var(--d, 14s) linear var(--delay, 0s) infinite;
+}
+
+@keyframes rl-snowfall {
+  0% {
+    transform: translate3d(0, -14px, 0);
+  }
+  50% {
+    transform: translate3d(var(--drift, 14px), 52vh, 0);
+  }
+  100% {
+    transform: translate3d(calc(var(--drift, 14px) * -0.5), 104vh, 0);
+  }
+}
+
+/* ------------------------------------------------- winter one-click banner */
+.rl-winter-banner {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 18px;
+  background: linear-gradient(90deg, rgba(225, 29, 72, 0.16), rgba(245, 196, 105, 0.08) 52%, rgba(20, 29, 43, 0.9));
+  border-bottom: 1px solid rgba(200, 220, 255, 0.14);
+  font: 500 12.5px/1.3 var(--font-sans);
+  color: var(--fg);
+  z-index: 6;
+  position: relative;
+}
+
+.rl-winter-banner[hidden] {
+  display: none;
+}
+
+.rl-winter-banner-dot {
+  color: #dbeafe;
+  font-size: 13px;
+  flex: none;
+  filter: drop-shadow(0 0 6px rgba(191, 219, 254, 0.5));
+}
+
+.rl-winter-banner-text {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.rl-winter-banner-btn {
+  flex: none;
+  padding: 4px 10px;
+  border-radius: 6px;
+  border: 1px solid rgba(245, 196, 105, 0.42);
+  background: rgba(225, 29, 72, 0.22);
+  color: #fff;
+  font: 600 12px/1.2 var(--font-sans);
+  cursor: pointer;
+  transition: background 140ms var(--rl-ease), border-color 140ms var(--rl-ease);
+}
+
+.rl-winter-banner-btn:hover {
+  background: rgba(225, 29, 72, 0.42);
+  border-color: rgba(245, 196, 105, 0.72);
+}
+
+.rl-winter-banner-close {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--fg-muted);
+  font: 500 16px/1 var(--font-sans);
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+  transition: background 120ms var(--rl-ease), color 120ms var(--rl-ease);
+}
+
+.rl-winter-banner-close:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--fg);
+}
+
+/* ------------------------------------------- subtle waving Turkish flag */
+.rl-tr-flag {
+  margin-inline-start: auto;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 15px;
+  border-radius: 2px;
+  overflow: hidden;
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.16), 0 2px 6px rgba(0, 0, 0, 0.45);
+  transform-origin: left center;
+  animation: rl-flag-wave 4.2s ease-in-out infinite;
+}
+
+.rl-tr-flag svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+@keyframes rl-flag-wave {
+  0%, 100% {
+    transform: perspective(80px) rotateY(0deg) skewY(0deg);
+  }
+  25% {
+    transform: perspective(80px) rotateY(-8deg) skewY(-1.8deg);
+  }
+  50% {
+    transform: perspective(80px) rotateY(2deg) skewY(1deg);
+  }
+  75% {
+    transform: perspective(80px) rotateY(7deg) skewY(1.6deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rl-flake,
+  .rl-tr-flag {
+    animation: none;
+  }
+}
+
 /* ----------------------------------------------------------- 2-column shell */
 .rl-frame {
   display: block;

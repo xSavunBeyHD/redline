@@ -34,7 +34,67 @@ export const THEME_TOKENS: ThemeTokenMeta[] = [
 
 export const CORE_TOKEN_KEYS = ['bg', 'surface', 'fg', 'accent'] as const
 
+const WINTER_KEY = 'redline.theme.winter'
+const WINTER_BANNER_KEY = 'redline.winterBanner.dismissed'
+
+export function isWinterPreferred(): boolean {
+  try {
+    const saved = window.localStorage.getItem(WINTER_KEY)
+    // Default to Winter on first launch until the user picks a theme manually.
+    return saved === null || saved === '1'
+  } catch {
+    return true
+  }
+}
+
+export function setWinterPreferred(on: boolean): void {
+  try {
+    window.localStorage.setItem(WINTER_KEY, on ? '1' : '0')
+  } catch {
+    // Ignore storage errors (private mode / quota).
+  }
+}
+
+export function isWinterBannerDismissed(): boolean {
+  try {
+    return window.localStorage.getItem(WINTER_BANNER_KEY) === '1'
+  } catch {
+    return false
+  }
+}
+
+export function dismissWinterBanner(): void {
+  try {
+    window.localStorage.setItem(WINTER_BANNER_KEY, '1')
+  } catch {
+    // Ignore storage errors.
+  }
+}
+
 export const PALETTE_PRESETS: PalettePreset[] = [
+  {
+    id: 'winter',
+    backendPreset: 'redline',
+    name: 'Winter',
+    tagline: 'New Year obsidian, ice & crimson',
+    scheme: 'dark',
+    tokens: {
+      bg: '#0b1018',
+      'bg-elevated': '#121925',
+      surface: '#192232',
+      'surface-hover': '#222e43',
+      border: '#2a364c',
+      'border-strong': '#3f506e',
+      fg: '#f3f7ff',
+      'fg-muted': '#a6b6cf',
+      'fg-subtle': '#7183a0',
+      accent: '#e11d48',
+      'accent-fg': '#ffffff',
+      ok: '#5eead4',
+      warn: '#f5c469',
+      danger: '#fb7185',
+    },
+  },
   {
     id: 'redline',
     backendPreset: 'redline',
@@ -299,8 +359,14 @@ export function detectActivePreset(theme: Theme): PresetId {
   if (theme.preset === 'obsidian' && matchesPresetColors(theme.colors, INK_PRESET)) {
     return 'ink'
   }
+  if (theme.preset === 'redline' && isWinterPreferred()) {
+    return 'winter'
+  }
   const found = ALL_PRESETS.find(
-    preset => preset.id !== 'ink' && preset.backendPreset === theme.preset,
+    preset =>
+      preset.id !== 'ink' &&
+      preset.id !== 'winter' &&
+      preset.backendPreset === theme.preset,
   )
   return found ? found.id : 'redline'
 }
@@ -313,6 +379,7 @@ export function hasCustomTokenOverrides(theme: Theme): boolean {
 
 export function buildThemeForPreset(id: PresetId): Theme {
   const preset = getPreset(id)
+  setWinterPreferred(id === 'winter')
   if (id === 'ink') {
     return {
       preset: preset.backendPreset,

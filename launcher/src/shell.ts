@@ -7,7 +7,7 @@ import { setPlayWhenDone } from './preparation'
 import { checkForUpdates, dismissUpdate, drawUpdateUi, guardRepeat, positionUpdateMenu, showPreviousVersions, showUpdate, updateLocksClose } from './updates'
 import { icons, pathsReady } from './controls'
 import { flashCopied, renderNotice, setNotice, updateSyncPill } from './feedback'
-import { setLanguage, t } from './i18n'
+import { getLanguage, setLanguage, t } from './i18n'
 import { updateCrashCard } from './pages/crash-card'
 import { refreshBindings } from './pages/keybinds'
 import { logsPage, renderLogActions, runLogAction } from './pages/logs'
@@ -40,10 +40,12 @@ import {
   buildThemeForPreset,
   contrastInkForHex,
   detectActivePreset,
+  dismissWinterBanner,
   formatCssTokensSnippet,
   getPreset,
   hasCustomTokenOverrides,
   isValidHex,
+  isWinterBannerDismissed,
   normalizeHex,
   resolveEffectiveTokens,
 } from './palette'
@@ -158,6 +160,62 @@ function getTopbarSubtitle(): string {
   }
 }
 
+function snowFlakesHtml(): string {
+  const flakes: Array<[number, number, number, number, number, number]> = [
+    [6, 3, 0.42, 15, -3, 12],
+    [14, 4, 0.36, 18, -9, -14],
+    [22, 2.5, 0.5, 13, -1, 10],
+    [31, 3.5, 0.38, 17, -6, -12],
+    [40, 2.5, 0.45, 14, -11, 16],
+    [49, 4, 0.32, 20, -4, -10],
+    [58, 3, 0.48, 15, -13, 14],
+    [67, 2.5, 0.4, 16, -2, -16],
+    [76, 3.5, 0.36, 19, -7, 12],
+    [84, 3, 0.44, 14, -10, -12],
+    [92, 4, 0.34, 18, -5, 10],
+    [96, 2.5, 0.46, 13, -12, -10],
+  ]
+  return flakes
+    .map(
+      ([x, s, o, d, delay, drift]) =>
+        `<span class="rl-flake" style="--x:${x}%;--s:${s}px;--o:${o};--d:${d}s;--delay:${delay}s;--drift:${drift}px"></span>`,
+    )
+    .join('')
+}
+
+function turkishFlagSvg(): string {
+  return `<svg viewBox="0 0 1200 800" xmlns="http://www.w3.org/2000/svg" aria-hidden="true" focusable="false">
+    <rect width="1200" height="800" fill="#E30A17"/>
+    <circle cx="425" cy="400" r="200" fill="#FFFFFF"/>
+    <circle cx="475" cy="400" r="160" fill="#E30A17"/>
+    <polygon fill="#FFFFFF" points="583.334,400 764.235,458.779 652.431,304.894 652.431,495.106 764.235,341.221"/>
+  </svg>`
+}
+
+export function updateWinterBanner(): void {
+  const banner = el('winter-banner')
+  if (!banner) return
+  const show = detectActivePreset(state.config.theme) === 'winter' && !isWinterBannerDismissed()
+  banner.hidden = !show
+  if (!show) return
+  const isTr = getLanguage() === 'tr'
+  const text = el('winter-banner-text')
+  const btn = el('winter-banner-switch')
+  const close = el('winter-banner-close')
+  if (text) {
+    text.textContent = isTr
+      ? 'Mutlu Yıllar! İstersen tek tıkla Klasik Redline temasına dönebilirsin.'
+      : 'Happy New Year! Switch back to Classic Redline anytime.'
+  }
+  if (btn) {
+    btn.textContent = isTr ? "Klasik Redline'a Dön" : 'Switch to Classic Redline'
+  }
+  if (close) {
+    close.title = isTr ? 'Kapat' : 'Dismiss'
+    close.setAttribute('aria-label', isTr ? 'Kapat' : 'Dismiss')
+  }
+}
+
 function updatePaletteTrigger(): void {
   const active = detectActivePreset(state.config.theme)
   const custom = hasCustomTokenOverrides(state.config.theme)
@@ -246,6 +304,7 @@ function updateChrome(): void {
     button.disabled = !!state.setupBusy || state.setupLoading || state.runtimeBusy || state.updateInstalling || state.starting
   }
   updatePaletteTrigger()
+  updateWinterBanner()
 
   updateCrashCard()
   pages[state.tab].page.update?.()
@@ -816,7 +875,23 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
       applyThemeToDocument(state.config.theme)
       drawPaletteDrawer()
       updatePaletteTrigger()
+      updateWinterBanner()
       await saveConfig()
+      break
+    }
+    case 'winter-classic': {
+      state.config.theme = buildThemeForPreset('redline')
+      applyThemeToDocument(state.config.theme)
+      drawPaletteDrawer()
+      updatePaletteTrigger()
+      updateWinterBanner()
+      if (state.changedOnly) drawSettingsTabContent()
+      await saveConfig(t('Color Theme'))
+      break
+    }
+    case 'winter-dismiss': {
+      dismissWinterBanner()
+      updateWinterBanner()
       break
     }
     case 'palette-copy': {
@@ -1014,6 +1089,7 @@ function mountShell(): void {
   ]
   app.innerHTML = `
     <div class="app-frame rl-frame" id="app-frame">
+      <div class="rl-snow" aria-hidden="true">${snowFlakesHtml()}</div>
       <div class="rl-shell">
         <aside class="rl-rail" data-tauri-drag-region>
           <div class="rl-brand" data-tauri-drag-region title="Redline — GPL-3.0 fork of VGLALALA/vodka-rdna and skuza-oss/vodka">
@@ -1041,6 +1117,7 @@ function mountShell(): void {
                 <strong>${tx('RELEASES')}</strong>
                 <small>xSavunBeyHD/redline</small>
               </span>
+              <span class="rl-tr-flag" title="Made in Türkiye" aria-label="Made in Türkiye">${turkishFlagSvg()}</span>
             </button>
             <button type="button" class="rl-palette-btn" id="palette-trigger" data-action="open-palette" aria-expanded="false" aria-controls="palette-drawer">
               <span id="palette-trigger-swatches" class="rl-swatches" aria-hidden="true"></span>
@@ -1064,6 +1141,12 @@ function mountShell(): void {
             </div>
           </header>
 
+          <div class="rl-winter-banner" id="winter-banner" role="status" hidden>
+            <span class="rl-winter-banner-dot" aria-hidden="true">❄</span>
+            <span class="rl-winter-banner-text" id="winter-banner-text"></span>
+            <button type="button" class="rl-winter-banner-btn" id="winter-banner-switch" data-action="winter-classic"></button>
+            <button type="button" class="rl-winter-banner-close" id="winter-banner-close" data-action="winter-dismiss" aria-label="Dismiss">×</button>
+          </div>
           <div id="section-tabs" class="tabs rl-subtabs" hidden></div>
 
           <main class="canvas rl-canvas" id="canvas">
