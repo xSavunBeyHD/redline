@@ -24,6 +24,10 @@ const NR_MAX_MEMBER: u64 = 276_162_560;
 const OG_VODKA_PINNED_TAG: &str = "v0.8.1";
 const OG_VODKA_PINNED_ZIP_SHA256: &str =
     "e12bd35aa927ef22825e6ae130b85f83de66baf06bf6e869c755f0d3662de040";
+const REDLINE_SHADER_BUNDLE_URL: &str =
+    "https://redline-assets.engucludualartv.workers.dev/shader-bundle-v0.8.1.zip";
+const REDLINE_SHADER_BUNDLE_SHA256: &str =
+    "53ebc1e0661a23d808340e7be4eed59594fd27a3eb0573e0a68eb7c3fe49c2b7";
 #[cfg_attr(not(test), allow(dead_code))]
 const OG_VODKA_GITHUB_API: &str = "https://api.github.com/repos/skuza-oss/vodka/releases/latest";
 #[cfg_attr(not(test), allow(dead_code))]
@@ -2079,30 +2083,24 @@ pub fn sync_latest_shaders(
         return result;
     }
 
-    // 3. Optional HTTPS mirror override via LARP_SHADER_URL; default pinned GitHub URL.
+    // 3. Optional HTTPS override via LARP_SHADER_URL; default temporary Redline bundle URL.
     let url_override = std::env::var("LARP_SHADER_URL")
         .ok()
         .map(|s| s.trim().to_owned())
         .filter(|s| !s.is_empty());
+    let using_default_bundle = url_override.is_none();
     let zip_url = url_override
         .clone()
-        .unwrap_or_else(|| format!("{OG_VODKA_DOWNLOADS}/{tag}/{OG_VODKA_ZIP_ASSET}"));
+        .unwrap_or_else(|| REDLINE_SHADER_BUNDLE_URL.to_owned());
     on_progress(
-        &format!("Checking pinned upstream {tag} shaders…"),
+        &format!("Checking Redline {tag} shader bundle…"),
         0,
         None,
     );
-    if url_override.is_some() {
-        ensure!(
-            allowed_shader_url_override(&zip_url),
-            "Refusing non-HTTPS or malformed LARP_SHADER_URL: {zip_url}"
-        );
-    } else {
-        ensure!(
-            allowed_shader_url(&zip_url),
-            "Refusing untrusted upstream shader archive URL"
-        );
-    }
+    ensure!(
+        allowed_shader_url_override(&zip_url),
+        "Refusing non-HTTPS or malformed shader bundle URL: {zip_url}"
+    );
 
     let client = reqwest::blocking::Client::builder()
         .https_only(true)
@@ -2117,7 +2115,7 @@ pub fn sync_latest_shaders(
     let made = !dir.exists();
     fs::create_dir_all(&dir)?;
     let result = (|| {
-        let label = format!("pinned upstream {tag} shaders");
+        let label = format!("Redline {tag} shader bundle");
         let archive = download_stream(
             &client,
             &dir,
@@ -2128,11 +2126,14 @@ pub fn sync_latest_shaders(
         )
         .map_err(|err| format_shader_download_error(err, &tag))?;
         check_cancel()?;
-        on_progress(&format!("Verifying upstream {tag} shaders…"), 0, None);
-        let (archive_sha, staged) = extract_og_shaders(archive, &dir, Some(&expected_sha))?;
+        on_progress(&format!("Verifying Redline {tag} shader bundle…"), 0, None);
+        let pinned_sha = using_default_bundle.then_some(REDLINE_SHADER_BUNDLE_SHA256);
+        let (bundle_tag, archive_sha, staged) =
+            extract_shader_bundle_or_og_zip(archive, &dir, pinned_sha)?;
+        let resolved_tag = bundle_tag.unwrap_or_else(|| tag.clone());
         check_cancel()?;
-        on_progress(&format!("Installing upstream {tag} shaders…"), 0, None);
-        install_extracted_shaders(root, &dir, tag, archive_sha, staged, previous.as_ref())
+        on_progress(&format!("Installing Redline {resolved_tag} shader bundle…"), 0, None);
+        install_extracted_shaders(root, &dir, resolved_tag, archive_sha, staged, previous.as_ref())
     })();
     if result.is_err() && made {
         let _ = fs::remove_dir(&dir);

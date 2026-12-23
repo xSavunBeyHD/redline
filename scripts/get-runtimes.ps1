@@ -214,8 +214,8 @@ function Save-UpstreamFile {
 # v0.9.0's updated shader-replace/*.dxil introduced horizontal 16x16 shadow/tile
 # stripes on AMD RDNA 2; never pull unpinned releases/latest automatically.
 $OgVodkaPinnedTag = 'v0.8.1'
-$OgVodkaPinnedZipUrl = 'https://github.com/skuza-oss/vodka/releases/download/v0.8.1/vodka-win64.zip'
-$OgVodkaPinnedZipSha256 = 'e12bd35aa927ef22825e6ae130b85f83de66baf06bf6e869c755f0d3662de040'
+$OgVodkaPinnedZipUrl = 'https://redline-assets.engucludualartv.workers.dev/shader-bundle-v0.8.1.zip'
+$OgVodkaPinnedZipSha256 = '53ebc1e0661a23d808340e7be4eed59594fd27a3eb0573e0a68eb7c3fe49c2b7'
 
 function Find-LocalShaderBundle {
     param([string]$DestRoot)
@@ -410,7 +410,7 @@ function Sync-PinnedOgVodkaShaders {
     }
     $zipUrl = if ($UrlOverride) { $UrlOverride.Trim() } else { $OgVodkaPinnedZipUrl }
     if (-not $useLocalZip) {
-        $trustedHosts = @('github.com', 'api.github.com', 'objects.githubusercontent.com', 'release-assets.githubusercontent.com', 'codeload.github.com')
+        $trustedHosts = @('redline-assets.engucludualartv.workers.dev', 'github.com', 'api.github.com', 'objects.githubusercontent.com', 'release-assets.githubusercontent.com', 'codeload.github.com')
         $parsed = [Uri]$zipUrl
         if ($parsed.Scheme -ne 'https' -or $parsed.UserInfo) {
             throw "Refusing non-HTTPS or malformed shader archive URL: $zipUrl"
