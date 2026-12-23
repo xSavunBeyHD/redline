@@ -152,8 +152,8 @@ const PACKAGES: &[Package] = &[
     },
     Package {
         id: "shaders",
-        title: "Replacement shaders (latest)",
-        detail: "Latest fixed shaders pulled automatically from upstream shader pack releases on GitHub (skuza-oss/vodka) on launch.",
+        title: "Replacement shaders",
+        detail: "Verified Redline shader bundle (shader-bundle.zip or redline-shader-bundle.json) installed automatically into shader-replace/ with SHA-256 verification.",
         folder: "shader-replace",
         source: Source::LatestOgVodkaShaders,
         members: include!(concat!(env!("OUT_DIR"), "/shader_pack.rs")),
@@ -1146,7 +1146,8 @@ pub fn import(app: &AppHandle, root: &Path, id: &str, files: &[PathBuf]) -> Resu
 
 pub fn read_shader_manifest(root: &Path) -> Option<ShaderManifest> {
     let text = fs::read_to_string(root.join(SHADER_MANIFEST_NAME)).ok()?;
-    let manifest: ShaderManifest = serde_json::from_str(&text).ok()?;
+    let trimmed = text.strip_prefix('\u{feff}').unwrap_or(&text);
+    let manifest: ShaderManifest = serde_json::from_str(trimmed).ok()?;
     (!manifest.tag.trim().is_empty() && !manifest.files.is_empty()).then_some(manifest)
 }
 
@@ -1273,7 +1274,8 @@ fn read_shader_bundle_manifest(path: &Path) -> Result<ShaderBundleManifest> {
     let text = fs::read_to_string(path).with_context(|| {
         format!("Shader bundle manifest okunamadı: '{}'", path.display())
     })?;
-    let manifest: ShaderBundleManifest = serde_json::from_str(&text).with_context(|| {
+    let trimmed = text.strip_prefix('\u{feff}').unwrap_or(&text);
+    let manifest: ShaderBundleManifest = serde_json::from_str(trimmed).with_context(|| {
         format!("Shader bundle manifest bozuk (geçersiz JSON): '{}'", path.display())
     })?;
     validate_bundle_manifest(&manifest)?;
@@ -1431,7 +1433,8 @@ fn extract_shader_bundle_or_og_zip(
             .take(1024 * 1024)
             .read_to_string(&mut text)
             .context("Arşiv içindeki redline-shader-bundle.json okunamadı")?;
-        let manifest: ShaderBundleManifest = serde_json::from_str(&text)
+        let trimmed = text.strip_prefix('\u{feff}').unwrap_or(&text);
+        let manifest: ShaderBundleManifest = serde_json::from_str(trimmed)
             .context("Arşiv içindeki redline-shader-bundle.json geçersiz JSON")?;
         validate_bundle_manifest(&manifest)?;
 
@@ -2601,6 +2604,32 @@ mod tests {
         assert!(msg.contains("missing.compute.dxil"), "{msg}");
         assert!(msg.contains("1 bozuk/SHA-256 uyumsuz"), "{msg}");
         assert!(msg.contains("corrupt.compute.dxil"), "{msg}");
+    }
+
+    #[test]
+    fn shader_status_verifies_bom_manifest_over_legacy_v061_list() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let dir = root.join("shader-replace");
+        fs::create_dir_all(&dir).unwrap();
+        let body = b"v081-custom-dxil-different-from-v061";
+        let sha = hash(std::io::Cursor::new(body), MAX_MEMBER).unwrap();
+        fs::write(dir.join("002e93a6cc2aa355.compute.dxil"), body).unwrap();
+
+        let manifest = ShaderManifest {
+            tag: "v0.8.1".to_owned(),
+            archive_sha256: OG_VODKA_PINNED_ZIP_SHA256.to_owned(),
+            files: BTreeMap::from([("002e93a6cc2aa355.compute.dxil".to_owned(), sha)]),
+        };
+        let bom_json = format!("\u{feff}{}\n", serde_json::to_string_pretty(&manifest).unwrap());
+        fs::write(root.join(SHADER_MANIFEST_NAME), bom_json).unwrap();
+
+        let pkg = lookup("shaders").unwrap();
+        let st = status(root, pkg);
+        assert!(st.status == State::Verified, "mismatched={:?} missing={:?}", st.mismatched, st.missing);
+        assert!(st.mismatched.is_empty());
+        assert!(st.missing.is_empty());
+        assert_eq!(st.title, "Replacement shaders (v0.8.1)");
     }
 
     #[test]

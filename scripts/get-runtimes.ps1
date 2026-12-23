@@ -364,7 +364,7 @@ function Sync-PinnedOgVodkaShaders {
             }
         }
         $manifestObj = [ordered]@{ tag = "$($bundleJson.version)"; archiveSha256 = $archiveId; files = $extracted }
-        Set-Content -LiteralPath $manifestPath -Value (($manifestObj | ConvertTo-Json -Depth 4) + "`n") -Encoding utf8
+        Set-Content -LiteralPath $manifestPath -Value (($manifestObj | ConvertTo-Json -Depth 4) + "`n") -Encoding ascii
         Write-Host "Installed verified shader bundle '$($bundleJson.version)' ($($extracted.Count) files) into '$Folder'."
         return
     }
@@ -398,7 +398,7 @@ function Sync-PinnedOgVodkaShaders {
             }
         }
         $manifestObj = [ordered]@{ tag = $tag; archiveSha256 = $expectedZipSha; files = $extracted }
-        Set-Content -LiteralPath $manifestPath -Value (($manifestObj | ConvertTo-Json -Depth 4) + "`n") -Encoding utf8
+        Set-Content -LiteralPath $manifestPath -Value (($manifestObj | ConvertTo-Json -Depth 4) + "`n") -Encoding ascii
         Write-Host "Installed verified local $tag replacement shaders ($($extracted.Count) files) into '$Folder'."
         return
     }
@@ -553,7 +553,7 @@ function Sync-PinnedOgVodkaShaders {
             files = $extracted
         }
         $manifestJson = ($manifestObj | ConvertTo-Json -Depth 4) + "`n"
-        Set-Content -LiteralPath $manifestPath -Value $manifestJson -Encoding utf8
+        Set-Content -LiteralPath $manifestPath -Value $manifestJson -Encoding ascii
         Write-Host "Installed verified replacement shaders '$resolvedTag' ($($extracted.Count) files) into '$Folder'."
     } finally {
         if ($zip) { $zip.Dispose() }
