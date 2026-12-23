@@ -290,16 +290,20 @@ fn file(hash: &str, stage: &str) -> Option<&'static File> {
 /// container and its `.views` text. Called before [`open`]. How many are
 /// usable.
 pub fn built_in(brought: &[(&str, &[u8], &str)]) -> usize {
+    let entries: Vec<(&str, &[u8], &str, Option<&str>)> =
+        brought.iter().map(|&(name, bytes, views)| (name, bytes, views, None)).collect();
+    built_in_with_interface(&entries)
+}
+
+/// Takes the replacements the program brings itself, optionally with an
+/// `.interface` text for programs the translator cannot produce alone.
+/// Called before [`open`]. How many are usable.
+pub fn built_in_with_interface(brought: &[(&str, &[u8], &str, Option<&str>)]) -> usize {
     BUILT_IN
         .get_or_init(|| {
             let mut files = HashMap::new();
-            for (name, bytes, declared) in brought {
-                let name = format!("{name}.dxil");
-                let loaded = load_bytes(&name, Path::new("(built in)").join(&name), bytes.to_vec()).and_then(|(key, mut file)| {
-                    (file.views, file.heap) = parse_views(declared)?;
-                    Ok((key, file))
-                });
-                match loaded {
+            for &(name, bytes, declared, iface_text) in brought {
+                match load_built_in_entry(name, bytes, declared, iface_text) {
                     Ok((key, file)) => {
                         files.insert(key, file);
                     }
@@ -309,6 +313,21 @@ pub fn built_in(brought: &[(&str, &[u8], &str)]) -> usize {
             files
         })
         .len()
+}
+
+fn load_built_in_entry(
+    name: &str,
+    bytes: &[u8],
+    declared: &str,
+    iface_text: Option<&str>,
+) -> Result<(ReplacementKey, File), String> {
+    let name = format!("{name}.dxil");
+    let (key, mut file) = load_bytes(&name, Path::new("(built in)").join(&name), bytes.to_vec())?;
+    (file.views, file.heap) = parse_views(declared)?;
+    if let Some(text) = iface_text {
+        file.interface = Some(parse_interface(text)?);
+    }
+    Ok((key, file))
 }
 
 /// The program's own replacements where they are used: on a Radeon, unless
@@ -611,7 +630,11 @@ fn parse_views(text: &str) -> Result<(Vec<View>, bool), String> {
 
 /// What an `.interface` file declares ([`Interface`]).
 fn read_interface(path: &Path) -> Result<Interface, String> {
-    let text = std::fs::read_to_string(path).map_err(|e| format!("unreadable: {e}"))?;
+    parse_interface(&std::fs::read_to_string(path).map_err(|e| format!("unreadable: {e}"))?)
+}
+
+/// [`read_interface`], from the file's text.
+fn parse_interface(text: &str) -> Result<Interface, String> {
     let mut f = Interface::default();
     for (n, line) in text.lines().enumerate() {
         let line = line.split('#').next().unwrap_or_default().trim();
@@ -1207,5 +1230,42 @@ mod tests {
 
         let other = (ReplacementHash(0x1111_2222_3333_4444), "compute");
         assert!(!super::shadow_replacement_blocked(&other, b"any", true, true));
+    }
+
+    #[test]
+    fn parse_interface_accepts_light_compute_contract_and_rejects_bad_lines() {
+        let sample = "\
+# light compute shader contract
+user 7 group-base                              # Other(260)
+strides                                        # t255
+sampler 0 00000000 00c00000 18500000 00000000  # s0
+sampler 1 00000092 00c00000 14000000 00000000 compare
+";
+        let iface = super::parse_interface(sample).unwrap();
+        assert_eq!(iface.group_base, Some(7));
+        assert!(iface.strides);
+        assert_eq!(iface.samplers.len(), 2);
+        assert_eq!(iface.samplers[0], ([0x0000_0000, 0x00c0_0000, 0x1850_0000, 0x0000_0000], false));
+        assert_eq!(iface.samplers[1], ([0x0000_0092, 0x00c0_0000, 0x1400_0000, 0x0000_0000], true));
+
+        for bad in [
+            "user 7 group-base\nuser 8 group-base\n",
+            "sampler 1 00000000 00000000 00000000 00000000\n",
+            "sampler 0 nothex 00000000 00000000 00000000\n",
+            "sampler 0 00000000 00000000 00000000 00000000 bogus\n",
+            "unknown directive\n",
+        ] {
+            assert!(super::parse_interface(bad).is_err(), "expected error for: {bad:?}");
+        }
+    }
+
+    #[test]
+    fn built_in_interface_changes_identity() {
+        let key = (ReplacementHash(0x07c9_3bfb_77fe_cebb), "compute");
+        let without = HashMap::from([(key, dummy(7))]);
+        let mut with_file = dummy(7);
+        with_file.interface = Some(super::parse_interface("user 7 group-base\nstrides\n").unwrap());
+        let with = HashMap::from([(key, with_file)]);
+        assert_ne!(identity_of(None, &without), identity_of(None, &with));
     }
 }

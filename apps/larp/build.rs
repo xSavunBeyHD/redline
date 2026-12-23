@@ -178,11 +178,19 @@ fn guarded() {
     });
     let failed = failed.into_inner().unwrap();
     assert!(failed.is_empty(), "built-in replacement shaders:\n{}", failed.join("\n"));
-    let mut table = String::from("const GUARDED: &[(&str, &[u8], &str)] = &[\n");
+    let mut table = String::from("const GUARDED: &[(&str, &[u8], &str, Option<&str>)] = &[\n");
     for hash in GUARDED {
         let dxil = out.join(format!("{hash}.compute.dxil"));
         let views = sources.join(format!("{hash}.compute.views"));
-        table += &format!("    (\"{hash}.compute\", include_bytes!({dxil:?}), include_str!({views:?})),\n");
+        let iface = sources.join(format!("{hash}.compute.interface"));
+        let iface_expr = if iface.is_file() {
+            format!("Some(include_str!({iface:?}))")
+        } else {
+            "None".to_owned()
+        };
+        table += &format!(
+            "    (\"{hash}.compute\", include_bytes!({dxil:?}), include_str!({views:?}), {iface_expr}),\n"
+        );
     }
     table += "];\n";
     std::fs::write(out.join("guarded.rs"), table).expect("write guarded.rs");

@@ -12,12 +12,12 @@
 
 use larp_hle::modules::d3d12x::shader_replace;
 
-// GUARDED: (`<hash>.<stage>`, the container, its `.views`), made by build.rs.
+// GUARDED: (`<hash>.<stage>`, the container, its `.views`, optional `.interface`), made by build.rs.
 include!(concat!(env!("OUT_DIR"), "/guarded.rs"));
 
 /// Opens the replacement shaders: these, and the folder's.
 pub fn open() -> anyhow::Result<()> {
-    shader_replace::built_in(GUARDED);
+    shader_replace::built_in_with_interface(GUARDED);
     shader_replace::open().map_err(anyhow::Error::msg)
 }
 
@@ -28,7 +28,7 @@ mod tests {
     #[test]
     fn every_built_in_replacement_is_usable() {
         assert_eq!(GUARDED.len(), 13);
-        assert_eq!(shader_replace::built_in(GUARDED), GUARDED.len());
+        assert_eq!(shader_replace::built_in_with_interface(GUARDED), GUARDED.len());
     }
 
     /// What only a committed triangle has (`CommittedRayT` is the ray's end without one).
@@ -40,7 +40,7 @@ mod tests {
     #[test]
     fn hit_data_is_read_only_behind_the_hit_test() {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../shaders/replace");
-        for (name, _, _) in GUARDED {
+        for (name, _, _, _) in GUARDED {
             let text = std::fs::read_to_string(dir.join(format!("{name}.hlsl"))).unwrap();
             let lines: Vec<&str> = text.lines().map(str::trim).collect();
             let reads = |l: &str| !l.starts_with("//") && HIT_ONLY.iter().any(|g| l.contains(&format!(".{g}")));
