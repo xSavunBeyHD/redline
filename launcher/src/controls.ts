@@ -557,6 +557,7 @@ export const worldFields: string[] = ['texture_detail', 'draw_scale', 'crowd_den
 export const upscalingTabFields: string[] = [
   'upscaler',
   'fsr_version',
+  'fsr4_model',
   'upscaler_mode',
   'ray_reconstruction',
   'neural_rendering',
@@ -627,6 +628,8 @@ export const friendlyDescriptions: Record<string, string> = {
   neural_skin_structure: '-1 as the rest of the picture, 0 smooth, 1 most detail. Needs the skin mask.',
   neural_reuse: 'Frames rebuilt after each one the network runs on. More FPS for some card memory; fast motion looks worse.',
   fsr_version: 'Which AMD FSR runs: FSR 4 or FSR 3.1. Auto uses FSR 4 on RX 9000 cards and FSR 3.1 on older cards.',
+  fsr4_model:
+    'Experimental FSR 4 model override for amd_fidelityfx_upscaler_dx12.dll 4.1.2 (auto, int8, int8-rdna2, lite). Safely falls back on SDK 2.4.0.',
   anti_lag: 'AMD Anti-Lag 2: the Radeon driver starts each game tick as late as the card can take its frame. Adrenalin 24 or newer.',
   swap_face_buttons: 'Match Nintendo controller labels in the game and the F10 menu. Keyboard bindings stay unchanged.',
   neural_rendering_scale: 'Lower values boost FPS with softer AI lighting.',
@@ -741,6 +744,12 @@ export const segmentedTitleControls: Record<string, SegmentedOption[]> = {
     { value: 'default', label: 'Auto' },
     { value: '4', label: 'FSR 4' },
     { value: '3.1', label: 'FSR 3.1' },
+  ],
+  fsr4_model: [
+    { value: 'default', label: 'Auto', matches: ['default', 'auto'] },
+    { value: 'int8', label: 'INT8' },
+    { value: 'int8-rdna2', label: 'INT8 (RX 6000)' },
+    { value: 'lite', label: 'Lite (INT8)' },
   ],
   upscaler: [
     { value: 'default', label: 'Auto' },

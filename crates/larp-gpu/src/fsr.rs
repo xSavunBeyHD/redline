@@ -335,8 +335,13 @@ pub(crate) fn create(desc: *const u8) -> (Context, u32) {
     };
     let Some(api) = ffx::api() else { return refused("no FidelityFX runtime", ffx::ERROR) };
     let Some(mut backend) = ffx::backend() else { return refused("no host device", ffx::ERROR) };
+    // Ensure the upscaler DLL is loaded (via versions query below), then apply
+    // optional experimental FSR 4 model override on 4.1.2 DLLs only.
     let version = title_version(desc);
     let pinned = pinned_version();
+    crate::fsr4model::install();
+    let asked_model = crate::fsr4model::chosen();
+    let before_checks = crate::fsr4model::asked_so_far();
     let mut version_desc = UpscaleVersion { header: Header::new(ffx::CREATE_UPSCALE_VERSION), version: version.unwrap_or(0) };
     let mut override_desc = ffx::OverrideVersion {
         header: Header::new(ffx::OVERRIDE_VERSION),
@@ -366,7 +371,24 @@ pub(crate) fn create(desc: *const u8) -> (Context, u32) {
     memory("right before the FSR context is made");
     // SAFETY: the runtime's call with a chain of our descriptions, alive
     // for the call.
-    let result = unsafe { (api.create)(&mut context, &mut create.header, std::ptr::null()) };
+    let mut result = unsafe { (api.create)(&mut context, &mut create.header, std::ptr::null()) };
+    if let Some(model) = asked_model {
+        tracing::info!(
+            result,
+            "FSR 4 model: {}",
+            crate::fsr4model::report(model, before_checks)
+        );
+        if crate::fsr4model::retry_with_own_pick(result == ffx::OK && !context.is_null(), true) {
+            tracing::warn!(
+                asked = model.name(),
+                result,
+                "FSR 4 model: runtime refused context with override; disarming and retrying with runtime default"
+            );
+            crate::fsr4model::disarm();
+            context = std::ptr::null_mut();
+            result = unsafe { (api.create)(&mut context, &mut create.header, std::ptr::null()) };
+        }
+    }
     memory("right after the FSR context is made");
     if result != ffx::OK || context.is_null() {
         return refused("the runtime refused it", result);

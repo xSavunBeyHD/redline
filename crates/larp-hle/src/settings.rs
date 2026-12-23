@@ -400,6 +400,14 @@ fn env(s: &Setting) -> Option<(String, f64)> {
                 None
             }
         }
+        // Experimental FSR 4 model selector: auto (0), int8 (1), int8-rdna2 (2), lite (3).
+        Target::Fsr4Model => match text.trim().to_ascii_lowercase().as_str() {
+            "0" | "auto" | "default" => Some(0.0),
+            "1" | "int8" => Some(1.0),
+            "2" | "int8-rdna2" | "int8_rdna2" | "rdna2" => Some(2.0),
+            "3" | "lite" | "int8-lite" | "int8_lite" => Some(3.0),
+            _ => None,
+        },
         // One of the option's own values, by its text.
         Target::Reflex | Target::AntiLag | Target::NeuralRenderingScale | Target::NeuralReuse | Target::NeuralLook(_) => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(text.trim())).map(|c| c.value),
         Target::FrameWarp => larp_gpu::framewarp::Mode::parse(&text).map(|m| f64::from(m as u8)),
@@ -484,6 +492,7 @@ fn ours(target: Target, value: Option<f64>) {
         Target::Sharpening => larp_gpu::sharpen::ask(value.unwrap_or(0.2)),
         Target::Sharpener => larp_gpu::sharpen::ask_mode(value.unwrap_or(0.0) as u32),
         Target::FsrVersion => larp_gpu::fsr::ask_version(value.map(|v| if v >= 4.0 { 4 } else { 3 })),
+        Target::Fsr4Model => larp_gpu::fsr4model::ask(value.map(|v| v as u32)),
         Target::RayReconstruction => larp_gpu::rr::ask(value.map(|v| v != 0.0)),
         Target::NeuralRendering => larp_gpu::nr::ask(value.is_some_and(|v| v != 0.0)),
         Target::NeuralRenderingScale => larp_gpu::nr::ask_scale(value.unwrap_or(1.0)),
@@ -558,6 +567,7 @@ fn ours_status(def: &Setting) -> String {
         Target::Upscaler | Target::UpscalerScale => larp_gpu::dlss::status(),
         Target::Sharpening | Target::Sharpener => larp_gpu::sharpen::status(),
         Target::FsrVersion => larp_gpu::fsr::version_status(),
+        Target::Fsr4Model => larp_gpu::fsr4model::status(),
         Target::RayReconstruction => larp_gpu::rr::status(),
         Target::NeuralRendering | Target::NeuralRenderingScale | Target::NeuralReuse | Target::NeuralLook(_) => {
             larp_gpu::nr::status()
@@ -941,6 +951,7 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::Sharpening
             | Target::Sharpener
             | Target::FsrVersion
+            | Target::Fsr4Model
             | Target::RayReconstruction
             | Target::NeuralRendering
             | Target::NeuralRenderingScale
@@ -992,6 +1003,7 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::Sharpening
             | Target::Sharpener
             | Target::FsrVersion
+            | Target::Fsr4Model
             | Target::RayReconstruction
             | Target::NeuralRendering
             | Target::NeuralRenderingScale

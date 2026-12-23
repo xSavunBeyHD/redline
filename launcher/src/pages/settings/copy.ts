@@ -33,6 +33,12 @@ export const settingCopy: Record<string, SettingCopy> = {
     label: 'FSR version',
     description: 'Which AMD FSR runs: FSR 4 or FSR 3.1. Auto uses FSR 4 on RX 9000 cards and FSR 3.1 on older cards.',
   },
+  fsr4_model: {
+    label: 'FSR 4 model',
+    description:
+      'Experimental model override for amd_fidelityfx_upscaler_dx12.dll 4.1.2 (INT8, INT8 RX 6000, or Lite). Falls back to runtime default on older DLLs.',
+    tag: 'Experimental',
+  },
   upscaler_mode: {
     label: 'Upscaling mode',
     description:

@@ -54,6 +54,10 @@ pub enum Target {
     /// The FSR upscaler version (`larp_gpu::fsr::ask_version`): 4 or 3.1;
     /// by default FSR 4 on an RX 9000 card (RDNA 4), else FSR 3.1.
     FsrVersion,
+    /// Experimental FSR 4 model override (`larp_gpu::fsr4model::ask`,
+    /// `LARP_FSR4_MODEL`): 0 auto, 1 int8, 2 int8-rdna2, 3 lite.
+    /// Requires `amd_fidelityfx_upscaler_dx12.dll` 4.1.2.
+    Fsr4Model,
     /// DLSS Ray Reconstruction: 0 off, 1 on.
     RayReconstruction,
     /// Neural rendering on FSR's or XeSS's output (`larp_gpu::nr`): 0 off, 1 on.
@@ -159,6 +163,7 @@ impl Target {
             }),
             Target::Sharpener => Some("rcas"),
             Target::FsrVersion => Some("4 on RX 9000 cards, else 3.1"),
+            Target::Fsr4Model => Some("auto"),
             Target::Reflex => Some("on"),
             Target::AntiLag => Some("on"),
             Target::FrameWarp => Some("off"),
@@ -197,6 +202,7 @@ impl Target {
             | Target::Sharpening
             | Target::Sharpener
             | Target::FsrVersion
+            | Target::Fsr4Model
             | Target::RayReconstruction
             | Target::NeuralRendering
             | Target::NeuralRenderingScale
@@ -704,6 +710,16 @@ pub const SETTINGS: &[Setting] = &[
         choices: &[c("4", 4.0), c("3.1", 3.1)],
         when: When::Reset,
         env: Some("LARP_FSR_VERSION"),
+    },
+    Setting {
+        key: "fsr4_model",
+        page: Page::Picture,
+        label: "FSR 4 model (experimental)",
+        about: "Optional FSR 4 model override when using amd_fidelityfx_upscaler_dx12.dll 4.1.2: auto, int8, int8-rdna2 (RX 6000), or lite. Falls back safely on older DLLs.",
+        target: Target::Fsr4Model,
+        choices: &[c("auto", 0.0), c("int8", 1.0), c("int8-rdna2", 2.0), c("lite", 3.0)],
+        when: When::Reset,
+        env: Some("LARP_FSR4_MODEL"),
     },
     Setting {
         key: "ray_reconstruction",
