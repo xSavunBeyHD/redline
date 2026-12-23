@@ -52,7 +52,7 @@ const RECORD: usize = 32;
 /// Variables of these names change nothing a blob's name follows from:
 /// runtime knobs, logging, UI/presentation toggles, stall and crash
 /// diagnostics, and this switch itself.
-const RUNTIME_ONLY: [&str; 81] = [
+const RUNTIME_ONLY: [&str; 82] = [
     // The wait after ray-tracing structure builds (`crate::rt`): recording only.
     "LARP_RT_SCOPED_BARRIERS",
     // Structure copy waits (`crate::barriers::rtas_copy_barrier`): recording only.
@@ -60,6 +60,9 @@ const RUNTIME_ONLY: [&str; 81] = [
     "LARP_FG_PACING",
     // Adaptive frame pacer holds the title's frame wait only (no pipeline).
     "LARP_FRAME_PACING",
+    // 16-bit depth-stencil bias scale (far shadow flicker fix, larp-more-better).
+    // Opt-out only; pass LARP_WARM_MANIFEST=0 when A/B testing on a warm cache.
+    "LARP_D16_BIAS",
     // Card heap sizing overrides never change shader/pipeline descriptions.
     "LARP_CARD_HEAP_MB",
     "LARP_RT_CARD_HEAP_MB",
