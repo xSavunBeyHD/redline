@@ -360,10 +360,24 @@ fn make_ready() -> Option<Ready> {
         tracing::info!(mb = size >> 20, "host ray tracing: on, the triangles' positions are copied into a pool");
     }
     let dwords = COUNTS_DWORDS;
-    let (counts, data) = host.shared_buffer(crate::hostmem::Pool::RayTracing, u64::from(dwords) * 4)?;
+    let size_bytes = u64::from(dwords) * 4;
+    let (counts, data) = if rt_counts_on_card() {
+        match host.uav_buffer(crate::hostmem::Pool::RayTracing, size_bytes) {
+            Some(buf) => (buf, std::ptr::null_mut()),
+            None => {
+                let (buf, ptr) = host.shared_buffer(crate::hostmem::Pool::RayTracing, size_bytes)?;
+                // SAFETY: the mapping of a buffer of that many bytes.
+                unsafe { std::ptr::write_bytes(ptr, 0, size_bytes as usize) };
+                (buf, ptr)
+            }
+        }
+    } else {
+        let (buf, ptr) = host.shared_buffer(crate::hostmem::Pool::RayTracing, size_bytes)?;
+        // SAFETY: the mapping of a buffer of that many bytes.
+        unsafe { std::ptr::write_bytes(ptr, 0, size_bytes as usize) };
+        (buf, ptr)
+    };
     crate::host::name(&counts, || "host ray tracing counts".into());
-    // SAFETY: the mapping of a buffer of that many bytes.
-    unsafe { std::ptr::write_bytes(data, 0, dwords as usize * 4) };
     let empty = make_empty(host, &device)?;
     // SAFETY: live buffers owned by `Ready` for the process lifetime.
     let empty_gpu = unsafe { empty.GetGPUVirtualAddress() };
@@ -1229,6 +1243,73 @@ fn live_table_layout(table_words: usize, offset_words: usize) -> (u64, u64) {
 
 /// Minimum size of a bump-suballocated GPU slab holding [`LiveGpu`] snapshots (2 MiB).
 const LIVE_SLAB_MIN: u64 = 2 << 20;
+/// Idle threshold before `trim_stale_live_slab` retires an unused `LIVE_SLAB` (`LARP_RT_TRIM_LIVE`).
+const LIVE_SLAB_IDLE_MS: u64 = 1_000;
+
+/// Whether RT counters live in GPU VRAM (`card`) instead of PCIe-mapped host RAM (`host`).
+/// Adapted from ka1qux/clancy-larp (`CLANCY_RT_COUNTS`), GPL-3.0-or-later.
+fn rt_counts_on_card_from(val: Option<&str>, diagnostics: bool) -> bool {
+    if diagnostics {
+        return false;
+    }
+    !val.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "host" | "pc" | "0" | "off"))
+}
+
+fn rt_counts_on_card() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = rt_counts_on_card_from(
+            std::env::var("LARP_RT_COUNTS").ok().as_deref(),
+            cfg!(feature = "diagnostics"),
+        );
+        tracing::info!(
+            place = if on { "card" } else { "host" },
+            "host ray tracing: counters placement (LARP_RT_COUNTS)"
+        );
+        on
+    })
+}
+
+/// Whether `LARP_RT_TRIM_LIVE` is enabled (default on; `0`/`off`/`false`/`no` disables).
+/// Adapted from ka1qux/clancy-larp (`CLANCY_RT_TRIM_LIVE`), GPL-3.0-or-later.
+fn rt_trim_live_enabled_from(val: Option<&str>) -> bool {
+    !val.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"))
+}
+
+fn rt_trim_live_enabled() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| rt_trim_live_enabled_from(std::env::var("LARP_RT_TRIM_LIVE").ok().as_deref()))
+}
+
+fn should_trim_live_slab(enabled: bool, last_used_ms: u64, now_ms: u64) -> bool {
+    enabled && last_used_ms != 0 && now_ms.saturating_sub(last_used_ms) >= LIVE_SLAB_IDLE_MS
+}
+
+static LIVE_SLAB_LAST_MS: AtomicU64 = AtomicU64::new(0);
+static LIVE_SLABS_TRIMMED: AtomicU64 = AtomicU64::new(0);
+
+/// Retires the cached `LIVE_SLAB` if it has not been used for at least [`LIVE_SLAB_IDLE_MS`].
+pub(crate) fn trim_stale_live_slab() {
+    let last = LIVE_SLAB_LAST_MS.load(Ordering::Relaxed);
+    let now = crate::host::now_ms();
+    if !should_trim_live_slab(rt_trim_live_enabled(), last, now) {
+        return;
+    }
+    let dropped = {
+        let mut cur = LIVE_SLAB.lock().unwrap_or_else(|e| e.into_inner());
+        if !should_trim_live_slab(true, LIVE_SLAB_LAST_MS.load(Ordering::Relaxed), now) {
+            None
+        } else {
+            cur.take()
+        }
+    };
+    if let Some(old) = dropped {
+        LIVE_SLAB_LAST_MS.store(0, Ordering::Relaxed);
+        let n = LIVE_SLABS_TRIMMED.fetch_add(1, Ordering::Relaxed) + 1;
+        drop(old);
+        tracing::debug!(trimmed = n, "host ray tracing: retired stale live BLAS slab (LARP_RT_TRIM_LIVE)");
+    }
+}
 
 /// Append-only CPU-visible GPU slab for [`Live`] table/offset snapshots (#1444).
 /// Placed in CPU-visible VRAM (`card_mapped_buffer`) when available so `INSTANCES`
@@ -1267,6 +1348,7 @@ struct LiveGpu {
 }
 
 fn upload_live_tables(table: &[u64], offsets: &[u32]) -> Option<LiveGpu> {
+    LIVE_SLAB_LAST_MS.store(crate::host::now_ms(), Ordering::Relaxed);
     let (offsets_at, total) = live_table_layout(table.len(), offsets.len());
     let existing = {
         let mut cur = LIVE_SLAB.lock().unwrap_or_else(|e| e.into_inner());
@@ -7709,5 +7791,27 @@ mod triangles_shader_tests {
             prebuilt_drop_action(true, 7, 0x1000, false, true, 7, 0x1000),
             PrebuiltDropAction::Skip
         );
+    }
+
+    #[test]
+    fn rt_counts_defaults_to_card_outside_diagnostics() {
+        assert!(rt_counts_on_card_from(None, false));
+        assert!(rt_counts_on_card_from(Some("card"), false));
+        assert!(!rt_counts_on_card_from(Some("host"), false));
+        assert!(!rt_counts_on_card_from(Some("0"), false));
+        assert!(!rt_counts_on_card_from(None, true));
+        assert!(!rt_counts_on_card_from(Some("card"), true));
+    }
+
+    #[test]
+    fn rt_trim_live_respects_flag_and_idle_window() {
+        assert!(rt_trim_live_enabled_from(None));
+        assert!(rt_trim_live_enabled_from(Some("1")));
+        assert!(!rt_trim_live_enabled_from(Some("0")));
+        assert!(!rt_trim_live_enabled_from(Some("off")));
+        assert!(!should_trim_live_slab(false, 100, 100 + LIVE_SLAB_IDLE_MS));
+        assert!(!should_trim_live_slab(true, 0, 10_000));
+        assert!(!should_trim_live_slab(true, 100, 100 + LIVE_SLAB_IDLE_MS - 1));
+        assert!(should_trim_live_slab(true, 100, 100 + LIVE_SLAB_IDLE_MS));
     }
 }

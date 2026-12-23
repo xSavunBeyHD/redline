@@ -161,6 +161,8 @@ const VRAM_RUNTIME_ONLY: &[&str] = &[
     "LARP_GEOMETRY_FULLEST_FIRST",
     "LARP_SPARE_TRIM",
     "LARP_RESOLVE_CHECK",
+    "LARP_RT_COUNTS",
+    "LARP_RT_TRIM_LIVE",
 ];
 /// Nor do those with these prefixes.
 const RUNTIME_ONLY_PREFIXES: [&str; 3] = ["LARP_PRELOAD_", "LARP_LOG_", "LARP_FRAME_WARP"];
