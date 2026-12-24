@@ -560,3 +560,9 @@ pub(crate) fn line() {
         REFUSED.swap(0, Relaxed),
     );
 }
+
+/// Optional clock-lift hook called by `crate::cardawake` during light/pause
+/// frames (`recompdev/tequila v0.6.0` `accf5105`, GPL-3.0-or-later). No-op on
+/// AMD/non-Reflex hosts; `cardawake` still submits its lightweight compute
+/// keep-alive on dark screens.
+pub(crate) fn lift(_awake: bool) {}

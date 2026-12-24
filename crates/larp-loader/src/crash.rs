@@ -400,6 +400,14 @@ pub(crate) unsafe extern "system" fn handler(info: *mut EXCEPTION_POINTERS) -> i
     if unsafe { emulate_amd_only(info) } {
         return -1; // EXCEPTION_CONTINUE_EXECUTION
     }
+    // Recover known older-save / mission script null-object reads (`recompdev/tequila`
+    // 39141592 + d91f8815, GPL-3.0-or-later).
+    // SAFETY: the faulting thread's context for this exception.
+    if crate::script_guard::recover(unsafe { &*(*info).ExceptionRecord }, unsafe {
+        &mut *(*info).ContextRecord
+    }) {
+        return -1; // EXCEPTION_CONTINUE_EXECUTION
+    }
     // SAFETY: as above.
     if FATAL.contains(&unsafe { (*(*info).ExceptionRecord).ExceptionCode }) {
         // SAFETY: as above.
@@ -843,4 +851,50 @@ fn memory_at(address: usize) -> String {
         Some(module) if info.Type == MEM_IMAGE => format!("{protect}, in {module}"),
         _ => protect,
     }
+}
+
+/// Safely reads `N` bytes from committed readable memory at `address`.
+/// Used by `crate::script_guard` (`recompdev/tequila` 39141592, GPL-3.0-or-later).
+pub(crate) fn diagnostic_bytes<const N: usize>(address: usize) -> Option<[u8; N]> {
+    use windows_sys::Win32::System::Memory::{
+        MEM_COMMIT, MEMORY_BASIC_INFORMATION, PAGE_EXECUTE_READ, PAGE_EXECUTE_READWRITE,
+        PAGE_EXECUTE_WRITECOPY, PAGE_GUARD, PAGE_READONLY, PAGE_READWRITE, PAGE_WRITECOPY,
+        VirtualQuery,
+    };
+    if address == 0 {
+        return None;
+    }
+    let mut info = MEMORY_BASIC_INFORMATION::default();
+    // SAFETY: queries this process's own virtual memory into stack storage.
+    if unsafe { VirtualQuery(address as *const _, &mut info, size_of_val(&info)) } == 0 {
+        return None;
+    }
+    let end = (info.BaseAddress as usize).checked_add(info.RegionSize)?;
+    let readable = info.State == MEM_COMMIT
+        && info.Protect & PAGE_GUARD == 0
+        && matches!(
+            info.Protect & 0xff,
+            PAGE_READONLY
+                | PAGE_READWRITE
+                | PAGE_WRITECOPY
+                | PAGE_EXECUTE_READ
+                | PAGE_EXECUTE_READWRITE
+                | PAGE_EXECUTE_WRITECOPY
+        );
+    if !readable || address.checked_add(N)? > end {
+        return None;
+    }
+    let mut out = [0u8; N];
+    // SAFETY: region checked committed, readable, and in-bounds above.
+    unsafe { std::ptr::copy_nonoverlapping(address as *const u8, out.as_mut_ptr(), N) };
+    Some(out)
+}
+
+/// Logs one script-guard recovery line to stderr.
+pub(crate) fn report_script_guard(write: bool, field: usize, program: u32, at: usize, n: u32) {
+    eprintln!(
+        "script guard: a script ({program:#010x}) {} field {field:#x} of no object at {at:#x}: {}, and the title goes on ({n} so far)",
+        if write { "wrote" } else { "read" },
+        if write { "left out" } else { "read as zero" }
+    );
 }

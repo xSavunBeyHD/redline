@@ -32,6 +32,7 @@ mod pix;
 mod made;
 mod heaps;
 mod sparse;
+pub mod cardawake;
 pub mod cardmem;
 mod hostmem;
 mod hudless;

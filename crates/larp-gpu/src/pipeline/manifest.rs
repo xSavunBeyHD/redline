@@ -52,7 +52,7 @@ const RECORD: usize = 32;
 /// Variables of these names change nothing a blob's name follows from:
 /// runtime knobs, logging, UI/presentation toggles, stall and crash
 /// diagnostics, and this switch itself.
-const RUNTIME_ONLY: [&str; 85] = [
+const RUNTIME_ONLY: [&str; 87] = [
     // The wait after ray-tracing structure builds (`crate::rt`): recording only.
     "LARP_RT_SCOPED_BARRIERS",
     // Structure copy waits (`crate::barriers::rtas_copy_barrier`): recording only.
@@ -69,6 +69,10 @@ const RUNTIME_ONLY: [&str; 85] = [
     "LARP_BIND_LOCK",
     // RX 7000 hanging cables conservative-raster toggle (clancy-larp 7f5937ea).
     "LARP_MESH_CONSERVATIVE",
+    // Keeps GPU awake during pause/black screens (recompdev/tequila accf5105).
+    "LARP_CARD_AWAKE",
+    // Serves realtime dstorage queues strictly in submission order (tequila 9375e006).
+    "LARP_DSTORAGE_BARRIER_PRIO",
     // Card heap sizing overrides never change shader/pipeline descriptions.
     "LARP_CARD_HEAP_MB",
     "LARP_RT_CARD_HEAP_MB",

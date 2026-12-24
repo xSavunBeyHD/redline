@@ -700,6 +700,16 @@ fn yield_to_translators() {
     }
 }
 
+fn realtime_in_order() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        !matches!(
+            std::env::var("LARP_DSTORAGE_BARRIER_PRIO").ok().as_deref().map(str::trim),
+            Some("0" | "off" | "OFF" | "false" | "FALSE" | "no" | "NO")
+        )
+    })
+}
+
 impl Lanes {
     /// Starts the next read of the class with the least virtual time, from
     /// its lane that has started the fewest bytes, if the staging buffer
@@ -723,7 +733,15 @@ impl Lanes {
         let clock = self.clock;
         let staged = self.staged;
         let staging = self.staging;
-        let key = |l: &Lane, seq: u64| (clock[l.class], l.class, l.clock, seq);
+        // Serve realtime (class 3) queues strictly in submission order unless
+        // `LARP_DSTORAGE_BARRIER_PRIO=0`, so textures the title waits for are
+        // never delayed behind byte-weighted ring peers (`recompdev/tequila`
+        // v0.6.0 `9375e006`, GPL-3.0-or-later).
+        let in_order = realtime_in_order();
+        let key = |l: &Lane, seq: u64| {
+            let lane_order = if in_order && l.class == 3 { 0 } else { l.clock };
+            (clock[l.class], l.class, lane_order, seq)
+        };
         let fits = |bytes: u64| staged == 0 || staged.saturating_add(bytes) <= staging;
 
         let (_, winner_id, winner_seq, winner_staging) = self
