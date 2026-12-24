@@ -695,7 +695,7 @@ pub const SETTINGS: &[Setting] = &[
         key: "upscaler_sharpener",
         page: Page::Picture,
         label: "Sharpening filter",
-        about: "RCAS (default) or NIS with DLSS, XeSS and FSR; CAS with DLSS and XeSS only (FSR then keeps its own RCAS). Switches live.",
+        about: "RCAS (default), NIS, or Redline Clarity (RT firefly cleanup + clamped micro-contrast) with DLSS, XeSS and FSR; CAS with DLSS and XeSS only. Switches live.",
         target: Target::Sharpener,
         choices: &[c("rcas", 0.0), c("cas", 1.0), c("nis", 2.0), c("redline", 3.0)],
         when: When::Now,

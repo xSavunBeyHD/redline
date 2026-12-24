@@ -125,7 +125,7 @@ pub fn strength() -> f32 {
 }
 
 /// Selects the sharpening filter used on upscaled output (`0` = RCAS,
-/// `1` = CAS, `2` = NIS); taken at the next dispatch.
+/// `1` = CAS, `2` = NIS, `3` = Redline Clarity); taken at the next dispatch.
 pub fn ask_mode(mode: u32) {
     MODE.store(Mode::from_u32(mode) as u32, Relaxed);
 }
