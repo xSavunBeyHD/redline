@@ -1680,8 +1680,9 @@ fn elastic_next(
     card: u64,
     room: u64,
     target: u64,
+    pc_short: bool,
 ) -> u64 {
-    if refused > 0 && card.saturating_sub(room) + ELASTIC_STEP <= target && budget < most {
+    if !pc_short && refused > 0 && card.saturating_sub(room) + ELASTIC_STEP <= target && budget < most {
         return (budget + ELASTIC_STEP).min(most);
     }
     if budget > base && refused == 0 && (calm >= ELASTIC_CALM || card > target) {
@@ -1709,7 +1710,8 @@ pub(crate) fn elastic_tick(card: u64, room: u64, target: u64) -> Option<u64> {
         ELASTIC_CALM_FRAMES.fetch_add(1, Relaxed) + 1
     };
     let (used, budget) = title_use();
-    let next = elastic_next(budget, base, ELASTIC_MOST.load(Relaxed), used, refused, calm, card, room, target);
+    let pc_short = crate::heaps::pc_memory_short();
+    let next = elastic_next(budget, base, ELASTIC_MOST.load(Relaxed), used, refused, calm, card, room, target, pc_short);
     if next == budget {
         return None;
     }
@@ -1843,28 +1845,30 @@ mod tests {
         let (base, most) = (2400 * MB, 3968 * MB);
         let target = 4899 * MB;
         // Refused at the budget, the card with room: one step up a frame.
-        assert_eq!(elastic_next(base, base, most, base, 500, 0, 2700 * MB, 0, target), base + ELASTIC_STEP);
+        assert_eq!(elastic_next(base, base, most, base, 500, 0, 2700 * MB, 0, target, false), base + ELASTIC_STEP);
+        // PC short of physical RAM: never grow (`recompdev/tequila v0.6.0` 4d38365e).
+        assert_eq!(elastic_next(base, base, most, base, 500, 0, 2700 * MB, 0, target, true), base);
         // Not past the title's own.
-        assert_eq!(elastic_next(most, base, most, most, 500, 0, 2700 * MB, 0, target), most);
+        assert_eq!(elastic_next(most, base, most, most, 500, 0, 2700 * MB, 0, target, false), most);
         // The card at its target: refused as before, no rise.
-        assert_eq!(elastic_next(base, base, most, base, 500, 0, target, 0, target), base);
+        assert_eq!(elastic_next(base, base, most, base, 500, 0, target, 0, target, false), base);
         // At its target with room in the texture heaps: that room counts.
-        assert_eq!(elastic_next(base, base, most, base, 500, 0, target, 200 * MB, target), base + ELASTIC_STEP);
+        assert_eq!(elastic_next(base, base, most, base, 500, 0, target, 200 * MB, target, false), base + ELASTIC_STEP);
         // Less room than a step: no rise.
-        assert_eq!(elastic_next(base, base, most, base, 500, 0, target, ELASTIC_STEP / 2, target), base);
+        assert_eq!(elastic_next(base, base, most, base, 500, 0, target, ELASTIC_STEP / 2, target, false), base);
         // Room never lowers it: calm or past the target it goes down as before.
-        assert_eq!(elastic_next(3000 * MB, base, most, 1500 * MB, 0, 1, target + MB, 500 * MB, target), 3000 * MB - ELASTIC_STEP);
+        assert_eq!(elastic_next(3000 * MB, base, most, 1500 * MB, 0, 1, target + MB, 500 * MB, target, false), 3000 * MB - ELASTIC_STEP);
         // Calm: a step down a frame, toward the lowered budget.
         let raised = 3000 * MB;
-        assert_eq!(elastic_next(raised, base, most, 1500 * MB, 0, ELASTIC_CALM, 4000 * MB, 0, target), raised - ELASTIC_STEP);
+        assert_eq!(elastic_next(raised, base, most, 1500 * MB, 0, ELASTIC_CALM, 4000 * MB, 0, target, false), raised - ELASTIC_STEP);
         // Never under the pool's use (rounded up to a step).
-        assert_eq!(elastic_next(raised, base, most, 2990 * MB, 0, ELASTIC_CALM, 4000 * MB, 0, target), raised);
+        assert_eq!(elastic_next(raised, base, most, 2990 * MB, 0, ELASTIC_CALM, 4000 * MB, 0, target, false), raised);
         // The card past its target lowers it without the calm, still not under the use.
-        assert_eq!(elastic_next(raised, base, most, 2500 * MB, 0, 1, 5000 * MB, 0, target), raised - ELASTIC_STEP);
+        assert_eq!(elastic_next(raised, base, most, 2500 * MB, 0, 1, 5000 * MB, 0, target, false), raised - ELASTIC_STEP);
         // Not calm yet and the card with room: it stays.
-        assert_eq!(elastic_next(raised, base, most, 1500 * MB, 0, 10, 4000 * MB, 0, target), raised);
+        assert_eq!(elastic_next(raised, base, most, 1500 * MB, 0, 10, 4000 * MB, 0, target, false), raised);
         // At the lowered budget nothing goes lower.
-        assert_eq!(elastic_next(base, base, most, 100 * MB, 0, ELASTIC_CALM, 6000 * MB, 0, target), base);
+        assert_eq!(elastic_next(base, base, most, 100 * MB, 0, ELASTIC_CALM, 6000 * MB, 0, target, false), base);
     }
 
     #[test]

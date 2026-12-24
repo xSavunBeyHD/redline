@@ -1037,12 +1037,28 @@ fn spare_trim_enabled_from(val: Option<&str>) -> bool {
     !val.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"))
 }
 
+/// Live check: true when physical RAM available right now is under `1.5 GiB`.
+/// Used by `pager::elastic_tick` so streaming budget never grows during RAM
+/// pressure (`recompdev/tequila v0.6.0` `4d38365e`, GPL-3.0-or-later).
+pub(crate) fn pc_memory_short() -> bool {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+        let mut status = MEMORYSTATUSEX { dwLength: size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
+        // SAFETY: dwLength initialized to struct size.
+        if unsafe { GlobalMemoryStatusEx(&mut status) } != 0 {
+            return status.ullAvailPhys < (3u64 << 29);
+        }
+    }
+    false
+}
+
 fn spare_trim_enabled() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| spare_trim_enabled_from(std::env::var("LARP_SPARE_TRIM").ok().as_deref()))
 }
 
-fn low_ram_host() -> bool {
+pub(crate) fn low_ram_host() -> bool {
     static LOW: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *LOW.get_or_init(|| {
         #[cfg(windows)]
@@ -1136,7 +1152,20 @@ pub(crate) fn trim_idle_card_spare() {
                 }
             }
         }
-        if low_ram {
+        if low_ram && !trim_card {
+            // Avoid destroying multiple PC heaps synchronously on a frame thread
+            // purely for low RAM (`recompdev/tequila v0.6.0` `2fa71e6d`, GPL-3.0-or-later).
+            'pc: for kind in PC_KINDS {
+                for slot in &mut pools[kind as usize].heaps {
+                    if slot.as_ref().is_some_and(|h| should_trim_pc_spare(true, true, h.empty_since, now))
+                        && let Some(h) = slot.take()
+                    {
+                        released.push((kind, h));
+                        break 'pc;
+                    }
+                }
+            }
+        } else if low_ram {
             for kind in PC_KINDS {
                 for slot in &mut pools[kind as usize].heaps {
                     if slot.as_ref().is_some_and(|h| should_trim_pc_spare(true, true, h.empty_since, now))
