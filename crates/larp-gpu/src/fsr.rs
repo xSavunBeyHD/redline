@@ -455,7 +455,10 @@ pub(crate) fn legacy_state(state: u32) -> u32 {
 /// and CAS, and when NIS cannot prepare its target; a pass that is off is
 /// never redirected.
 fn fsr_sharpening<T>(mode: crate::sharpen::Mode, strength: f32, prepare: impl FnOnce() -> Option<T>) -> (f32, Option<T>) {
-    if mode == crate::sharpen::Mode::Nis && strength > 0.0 && let Some(target) = prepare() {
+    if matches!(mode, crate::sharpen::Mode::Nis | crate::sharpen::Mode::Redline)
+        && strength > 0.0
+        && let Some(target) = prepare()
+    {
         return (0.0, Some(target));
     }
     (strength, None)
@@ -665,6 +668,8 @@ mod tests {
         assert_eq!(fsr_sharpening(Mode::Nis, 0.0, || panic!()), (0.0, None::<()>));
         assert_eq!(fsr_sharpening(Mode::Nis, 0.5, || None::<()>), (0.5, None));
         assert_eq!(fsr_sharpening(Mode::Nis, 0.5, || Some(())), (0.0, Some(())));
+        assert_eq!(fsr_sharpening(Mode::Redline, 0.0, || panic!()), (0.0, None::<()>));
+        assert_eq!(fsr_sharpening(Mode::Redline, 0.5, || Some(())), (0.0, Some(())));
     }
 
     fn offered() -> Vec<(u64, String)> {

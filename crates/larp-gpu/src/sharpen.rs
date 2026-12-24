@@ -52,6 +52,10 @@ pub enum Mode {
     Cas = 1,
     /// NVIDIA Image Scaling, sharpening only.
     Nis = 2,
+    /// Redline Clarity: hue-preserving single-pixel RT firefly suppression,
+    /// 4-direction edge-coherent 3x3 sharpening with RCAS anti-ringing bounds,
+    /// and strictly clamped local micro-contrast (zero extra VRAM).
+    Redline = 3,
 }
 
 impl Mode {
@@ -59,6 +63,7 @@ impl Mode {
         match v {
             1 => Self::Cas,
             2 => Self::Nis,
+            3 => Self::Redline,
             _ => Self::Rcas,
         }
     }
@@ -68,6 +73,7 @@ impl Mode {
             Self::Rcas => "AMD RCAS",
             Self::Cas => "AMD CAS",
             Self::Nis => "NVIDIA NIS",
+            Self::Redline => "Redline Clarity",
         }
     }
 
@@ -140,7 +146,7 @@ const FIRST: [u32; 6] = [0; 6];
 
 /// Why a filter was given up for the run, by [`Mode`]: one failing (NIS's
 /// sampler or a format it cannot sample) leaves the others.
-static GIVEN_UP: [OnceLock<String>; 3] = [const { OnceLock::new() }; 3];
+static GIVEN_UP: [OnceLock<String>; 4] = [const { OnceLock::new() }; 4];
 /// The frame of the last sharpening request ([`prepare_target`]; 0: none
 /// yet) and whether it was linear HDR.
 static LAST_REQUEST: AtomicU64 = AtomicU64::new(0);
@@ -381,6 +387,71 @@ void main(uint3 tid : SV_DispatchThreadID) {
     float3 wRGB = ampRGB * (-0.2 * s);
     float3 rcpWeightRGB = rcp(1.0 + 4.0 * wRGB);
     float3 outRGB = (b * wRGB + d * wRGB + f * wRGB + h * wRGB + e) * rcpWeightRGB;
+#elif SHARPEN_REDLINE
+    // Redline Clarity: original 4-stage zero-VRAM filter combining
+    // hue-preserving single-pixel RT firefly suppression, 4-direction edge
+    // coherence, RCAS-bounded 3x3 sharpening, and strictly clamped clarity.
+    float3 a_lin = sanitize(load_clamped(pos + int2(-1, -1)).rgb);
+    float3 c_lin = sanitize(load_clamped(pos + int2( 1, -1)).rgb);
+    float3 g_lin = sanitize(load_clamped(pos + int2(-1,  1)).rgb);
+    float3 i_lin = sanitize(load_clamped(pos + int2( 1,  1)).rgb);
+    float3 a = to_work(a_lin);
+    float3 c = to_work(c_lin);
+    float3 g = to_work(g_lin);
+    float3 i = to_work(i_lin);
+    max_lin = max(max_lin, max(max(max3(a_lin), max3(c_lin)), max(max3(g_lin), max3(i_lin))));
+
+    // (a) Hue-preserving isolated single-pixel RT firefly suppression.
+    float aL = fast_luma(a);
+    float bL = fast_luma(b);
+    float cL = fast_luma(c);
+    float dL = fast_luma(d);
+    float eL = fast_luma(e);
+    float fL = fast_luma(f);
+    float gL = fast_luma(g);
+    float hL = fast_luma(h);
+    float iL = fast_luma(i);
+
+    float nbrMinL = min(min(min(aL, bL), min(cL, dL)), min(min(fL, gL), min(hL, iL)));
+    float nbrMaxL = max(max(max(aL, bL), max(cL, dL)), max(max(fL, gL), max(hL, iL)));
+    float3 eSafe = e;
+    float firefly_excess = eL - (nbrMaxL + 0.08);
+    if (firefly_excess > 0.0 && eL > 1e-5) {
+        float targetL = nbrMaxL + 0.08 * saturate(firefly_excess * rcp(max(firefly_excess + 0.16, 1e-5)));
+        float scale = clamp(targetL * rcp(eL), 0.0, 1.0);
+        eSafe = e * scale;
+        eL = targetL;
+    }
+
+    // (b) 4-direction gradient coherence: high on anisotropic real edges,
+    // low on isotropic RT/shadow speckle noise.
+    float gH = abs(dL - fL);
+    float gV = abs(bL - hL);
+    float gD1 = abs(aL - iL);
+    float gD2 = abs(cL - gL);
+    float gMax = max(max(gH, gV), max(gD1, gD2));
+    float gMin = min(min(gH, gV), min(gD1, gD2));
+    float aniso = saturate((gMax - gMin) * rcp(max(gMax + gMin, 1e-4)));
+    float edge_conf = lerp(0.25, 1.0, aniso);
+
+    // (c) Cross + 0.25*diagonal 3x3 sharpening with RCAS analytical lobe limit.
+    float3 mn4 = min(min(b, d), min(f, h));
+    float3 mx4 = max(max(b, d), max(f, h));
+    float3 mn3x3 = min(min(mn4, eSafe), min(min(a, c), min(g, i)));
+    float3 mx3x3 = max(max(mx4, eSafe), max(max(a, c), max(g, i)));
+
+    float3 hitMin = min(mn4, eSafe) * rcp(max(4.0 * mx4, 1e-5));
+    float3 hitMax = (1.0 - max(mx4, eSafe)) * rcp(min(4.0 * mn4 - 4.0, -1e-5));
+    float3 lobeRGB = max(-hitMin, hitMax);
+    float lobe = max(-0.1875, min(max3(lobeRGB), 0.0)) * (s * edge_conf);
+
+    float3 ringSum = (b + d + f + h) + 0.25 * (a + c + g + i);
+    float3 outRGB = (lobe * ringSum + eSafe) * rcp(5.0 * lobe + 1.0);
+
+    // (d) Register-only 3x3 local micro-contrast strictly clamped to [mn3x3, mx3x3].
+    float3 avg9 = (a + b + c + d + eSafe + f + g + h + i) * (1.0 / 9.0);
+    float3 clarity = (outRGB - avg9) * (0.14 * s * edge_conf);
+    outRGB = clamp(outRGB + clarity, mn3x3, mx3x3);
 #else
     // AMD FidelityFX RCAS (Robust Contrast Adaptive Sharpening) with single-
     // pixel denoise damping and analytical anti-ringing lobe bounds.
@@ -412,23 +483,24 @@ void main(uint3 tid : SV_DispatchThreadID) {
 }
 "#;
 
-/// The HLSL compute shader source for `mode` (RCAS, CAS or NIS) and `hdr`
-/// (linear HDR or SDR).
+/// The HLSL compute shader source for `mode` (RCAS, CAS, NIS or Redline) and
+/// `hdr` (linear HDR or SDR).
 fn source(mode: Mode, hdr: bool) -> String {
     if mode == Mode::Nis {
         return nis_source(hdr);
     }
     format!(
-        "#define SHARPEN_HDR {}\n#define SHARPEN_CAS {}\n{SHADER_BODY}",
+        "#define SHARPEN_HDR {}\n#define SHARPEN_CAS {}\n#define SHARPEN_REDLINE {}\n{SHADER_BODY}",
         u8::from(hdr),
         u8::from(mode == Mode::Cas),
+        u8::from(mode == Mode::Redline),
     )
 }
 
 /// What the pass records with: the heap of its views, the root signatures
 /// (NIS's with its sampler, made when NIS is first chosen), pipelines for
-/// `(RCAS|CAS|NIS) x (SDR|HDR)`, and our scratch texture with the filter its
-/// format was last checked for.
+/// `(RCAS|CAS|NIS|Redline) x (SDR|HDR)`, and our scratch texture with the
+/// filter its format was last checked for.
 struct Pass {
     views: ID3D12DescriptorHeap,
     cpu: usize,
@@ -438,7 +510,7 @@ struct Pass {
     root: ID3D12RootSignature,
     /// Lazy, so a sampler or signature failure affects NIS alone.
     nis_root: OnceLock<windows::core::Result<ID3D12RootSignature>>,
-    pipelines: [OnceLock<Option<ID3D12PipelineState>>; 6],
+    pipelines: [OnceLock<Option<ID3D12PipelineState>>; 8],
     copy: Mutex<Option<(ID3D12Resource, Mode)>>,
 }
 
@@ -453,7 +525,7 @@ fn pass(device: &ID3D12Device) -> Option<&'static Pass> {
     PASS.get_or_init(|| {
         Pass::new(device)
             .map_err(|e| {
-                for mode in [Mode::Rcas, Mode::Cas, Mode::Nis] {
+                for mode in [Mode::Rcas, Mode::Cas, Mode::Nis, Mode::Redline] {
                     give_up(mode, format!("its heap or root signature ({e})"));
                 }
             })
@@ -540,7 +612,7 @@ impl Pass {
                 next: AtomicU32::new(0),
                 root,
                 nis_root: OnceLock::new(),
-                pipelines: [const { OnceLock::new() }; 6],
+                pipelines: [const { OnceLock::new() }; 8],
                 copy: Mutex::new(None),
             })
         }
@@ -764,6 +836,7 @@ pub(crate) fn record_from(
         Mode::Rcas => "layer: AMD RCAS sharpening of the upscaled picture",
         Mode::Cas => "layer: AMD CAS sharpening of the upscaled picture",
         Mode::Nis => "layer: NVIDIA NIS sharpening of the upscaled picture",
+        Mode::Redline => "layer: Redline Clarity sharpening of the upscaled picture",
     };
     crate::cardzones::own(list, zone_name);
     #[cfg(feature = "diagnostics")]
@@ -800,7 +873,7 @@ pub fn status() -> String {
     let backend = match crate::dlss::upscaler() {
         crate::dlss::DLSS => "DLSS",
         crate::dlss::XESS => "XeSS",
-        crate::dlss::FSR if mode == Mode::Nis => "FSR",
+        crate::dlss::FSR if matches!(mode, Mode::Nis | Mode::Redline) => "FSR",
         crate::dlss::FSR => return "FSR's own sharpening (RCAS).".to_owned(),
         _ => return "The title's own upscaler is not sharpened.".to_owned(),
     };
@@ -840,7 +913,7 @@ mod tests {
     #[test]
     fn all_sharpening_shader_variants_compile_cleanly() {
         use windows::core::s;
-        for filter in [Mode::Rcas, Mode::Cas, Mode::Nis] {
+        for filter in [Mode::Rcas, Mode::Cas, Mode::Nis, Mode::Redline] {
             for hdr in [false, true] {
                 let hlsl = source(filter, hdr);
                 let bytecode = crate::host::compile(&hlsl, s!("main"), s!("cs_5_1"))
@@ -855,6 +928,7 @@ mod tests {
         assert_eq!(Mode::from_u32(0), Mode::Rcas);
         assert_eq!(Mode::from_u32(1), Mode::Cas);
         assert_eq!(Mode::from_u32(2), Mode::Nis);
+        assert_eq!(Mode::from_u32(3), Mode::Redline);
         assert_eq!(Mode::from_u32(99), Mode::Rcas);
         assert_eq!(Mode::Rcas.index(false), 0);
         assert_eq!(Mode::Rcas.index(true), 1);
@@ -862,6 +936,8 @@ mod tests {
         assert_eq!(Mode::Cas.index(true), 3);
         assert_eq!(Mode::Nis.index(false), 4);
         assert_eq!(Mode::Nis.index(true), 5);
+        assert_eq!(Mode::Redline.index(false), 6);
+        assert_eq!(Mode::Redline.index(true), 7);
 
         ask(0.35);
         assert!((strength() - 0.35).abs() < 1e-6);
@@ -882,8 +958,23 @@ mod tests {
         assert_eq!(mode(), Mode::Cas);
         ask_mode(2);
         assert_eq!(mode(), Mode::Nis);
+        ask_mode(3);
+        assert_eq!(mode(), Mode::Redline);
+        assert_eq!(Mode::Redline.label(), "Redline Clarity");
         ask_mode(0);
         assert_eq!(mode(), Mode::Rcas);
+    }
+
+    #[test]
+    fn redline_clarity_hlsl_guards_fireflies_and_bounds_hdr() {
+        for hdr in [false, true] {
+            let hlsl = source(Mode::Redline, hdr);
+            assert!(hlsl.contains("#define SHARPEN_REDLINE 1\n"));
+            assert!(hlsl.contains(&format!("#define SHARPEN_HDR {}\n", u8::from(hdr))));
+            assert!(hlsl.contains("float firefly_excess = eL - (nbrMaxL + 0.08);"));
+            assert!(hlsl.contains("float edge_conf = lerp(0.25, 1.0, aniso);"));
+            assert!(hlsl.contains("clamp(outRGB + clarity, mn3x3, mx3x3)"));
+        }
     }
 
     #[test]

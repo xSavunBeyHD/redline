@@ -697,7 +697,7 @@ pub const SETTINGS: &[Setting] = &[
         label: "Sharpening filter",
         about: "RCAS (default) or NIS with DLSS, XeSS and FSR; CAS with DLSS and XeSS only (FSR then keeps its own RCAS). Switches live.",
         target: Target::Sharpener,
-        choices: &[c("rcas", 0.0), c("cas", 1.0), c("nis", 2.0)],
+        choices: &[c("rcas", 0.0), c("cas", 1.0), c("nis", 2.0), c("redline", 3.0)],
         when: When::Now,
         env: Some("LARP_SHARPENER"),
     },

@@ -634,7 +634,7 @@ export const friendlyDescriptions: Record<string, string> = {
   swap_face_buttons: 'Match Nintendo controller labels in the game and the F10 menu. Keyboard bindings stay unchanged.',
   neural_rendering_scale: 'Lower values boost FPS with softer AI lighting.',
   upscaler_sharpening: '',
-  upscaler_sharpener: 'RCAS looks natural, CAS (DLSS) boosts detail, NIS sharpens edges.',
+  upscaler_sharpener: 'RCAS looks natural, CAS (DLSS) boosts detail, NIS sharpens edges, Redline Clarity cleans RT fireflies with clamped micro-contrast.',
   frame_generation: 'Adds extra frames for smoother motion.',
   frame_generator: 'DLSS needs an RTX card. FSR works on most GPUs.',
   reflex: 'Lowers input lag. Boost keeps GPU clocks high.',
@@ -767,6 +767,7 @@ export const segmentedTitleControls: Record<string, SegmentedOption[]> = {
     { value: 'default', label: 'RCAS', matches: ['default', 'rcas'] },
     { value: 'cas', label: 'CAS' },
     { value: 'nis', label: 'NIS' },
+    { value: 'redline', label: 'Redline Clarity' },
   ],
   frame_generation: [
     { value: 'default', label: 'Off', matches: ['default', 'off'] },

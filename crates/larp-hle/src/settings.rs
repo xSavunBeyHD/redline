@@ -380,11 +380,12 @@ fn env(s: &Setting) -> Option<(String, f64)> {
             t if t.eq_ignore_ascii_case("off") => Some(0.0),
             t => t.parse::<f64>().ok().filter(|v| (0.0..=1.0).contains(v)),
         },
-        // Upscaler sharpening filter: rcas (0), cas (1) or nis (2).
+        // Upscaler sharpening filter: rcas (0), cas (1), nis (2), or redline (3).
         Target::Sharpener => match text.trim().to_ascii_lowercase().as_str() {
             "0" | "rcas" => Some(0.0),
             "1" | "cas" => Some(1.0),
             "2" | "nis" => Some(2.0),
+            "3" | "redline" | "redline-clarity" | "redline_clarity" => Some(3.0),
             _ => None,
         },
         // FSR 4 or FSR 3.1, by the version's number (`4`, `4.0`, `3.1`,
