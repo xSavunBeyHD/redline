@@ -1839,7 +1839,7 @@ fn tight_vram() -> bool {
 }
 
 fn tight_vram_for(dedicated: u64) -> bool {
-    dedicated != 0 && dedicated < 10 << 30
+    dedicated != 0 && dedicated < crate::cardmem::SHARE_UNDER
 }
 
 /// The slab size on a card of under 10 GiB: a half-empty slab holds 2 MiB less, and two share
@@ -5860,7 +5860,7 @@ impl Pass {
         // SAFETY: an open list; the objects live as long as the process.
         unsafe {
             l.list.SetComputeRootSignature(&self.root);
-            l.list.SetPipelineState(&self.pso);
+            crate::pipeline::host::set_pipeline(&l.list, &self.pso);
         }
     }
 }

@@ -813,7 +813,7 @@ pub(crate) fn record_check(list: &HostList, (src, src_offset): (&ID3D12Resource,
     unsafe {
         let l = &list.list;
         l.SetComputeRootSignature(&c.root);
-        l.SetPipelineState(&c.pso);
+        crate::pipeline::host::set_pipeline(l, &c.pso);
         l.SetComputeRootUnorderedAccessView(4, budget);
         l.SetComputeRoot32BitConstants(0, 6, constants.as_ptr().cast(), 0);
         l.SetComputeRootShaderResourceView(1, src_gpu);
@@ -943,7 +943,7 @@ fn record_passes(c: &Clamp, l: &ID3D12GraphicsCommandList, budget: u64, passes: 
             }
             if !bound {
                 l.SetComputeRootSignature(&c.root);
-                l.SetPipelineState(&c.pso);
+                crate::pipeline::host::set_pipeline(l, &c.pso);
                 l.SetComputeRootUnorderedAccessView(4, budget);
                 bound = true;
             }

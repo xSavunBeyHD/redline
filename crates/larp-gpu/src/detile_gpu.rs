@@ -270,7 +270,7 @@ unsafe fn record_with(pass: &Pass, list: &ID3D12GraphicsCommandList, prepared: &
             D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
         )]);
         list.SetComputeRootSignature(&pass.root);
-        list.SetPipelineState(&pass.pipeline);
+        crate::pipeline::host::set_pipeline(&list, &pass.pipeline);
         list.SetComputeRoot32BitConstants(0, 24, prepared.params.as_ptr().cast(), 0);
         list.SetComputeRootShaderResourceView(
             1,

@@ -3933,7 +3933,7 @@ impl State {
                 self.kept_unk.clear();
             }
             // SAFETY: an open list and a live pipeline.
-            unsafe { l.SetPipelineState(&p.pso) };
+            unsafe { crate::pipeline::host::set_pipeline(l, &p.pso) };
             self.host_pipeline = p.pso.as_raw() as usize;
             if self.noted_pipelines.insert(self.host_pipeline) {
                 list.used_pipeline(&p.name);

@@ -140,7 +140,7 @@ const CARD_KINDS: [Kind; 4] = [Kind::Card, Kind::CardTilesFixed, Kind::CardGeome
 /// (`LARP_CARD_HEAP_MB` overrides `Card`; `LARP_RT_CARD_HEAP_MB` overrides `CardRt`.)
 const SMALL_CARD_HEAP: u64 = 32 << 20;
 const SMALL_PC_HEAP: u64 = 64 << 20;
-const SMALL_CARD: u64 = 10 << 30;
+const SMALL_CARD: u64 = crate::cardmem::SHARE_UNDER;
 const RT_CARD_HEAP: u64 = 32 << 20;
 const RT_SMALL_CARD_HEAP: u64 = 8 << 20;
 
@@ -296,12 +296,71 @@ impl Heap {
     }
 }
 
+/// How soon after a heap of a kind went another one's making marks it as
+/// thrashing (`LARP_HEAP_KEEP`, ported from `ka1qux/clancy-larp` v2.1.0-test.2,
+/// GPL-3.0-or-later).
+const REMADE_WITHIN_MS: u64 = 30_000;
+/// How long a thrashing kind keeps its empty heap before trimming again.
+const KEEP_FOR_MS: u64 = 120_000;
+
+fn keeps_remade() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = !matches!(
+            std::env::var("LARP_HEAP_KEEP").ok().as_deref().map(str::trim),
+            Some("0" | "off" | "OFF" | "false" | "FALSE" | "no" | "NO")
+        );
+        tracing::info!(
+            on,
+            "placed buffers: empty heap of a recently remade kind is kept for 120s (LARP_HEAP_KEEP)"
+        );
+        on
+    })
+}
+
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+struct Churn {
+    made: u64,
+    released: u64,
+    remade: u64,
+    last_release: Option<u64>,
+    keep_until: u64,
+}
+
+impl Churn {
+    const NEW: Self = Self {
+        made: 0,
+        released: 0,
+        remade: 0,
+        last_release: None,
+        keep_until: 0,
+    };
+
+    fn on_made(&mut self, now: u64) {
+        self.made += 1;
+        if self.last_release.is_some_and(|at| now.saturating_sub(at) <= REMADE_WITHIN_MS) {
+            self.remade += 1;
+            self.keep_until = now.saturating_add(KEEP_FOR_MS);
+        }
+    }
+
+    fn on_released(&mut self, now: u64) {
+        self.released += 1;
+        self.last_release = Some(now);
+    }
+
+    fn keeps(&self, on: bool, now: u64) -> bool {
+        on && now < self.keep_until
+    }
+}
+
 #[derive(Default)]
 struct Pool {
     /// By number; `None`: released, the number free for the next heap made.
     heaps: Vec<Option<Heap>>,
     growth: Growth,
     flow: upload::Flow,
+    churn: Churn,
 }
 
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
@@ -334,7 +393,7 @@ impl Growth {
 unsafe impl Send for Pool {}
 
 static POOLS: Mutex<[Pool; KINDS]> = Mutex::new([const { Pool {
-    heaps: Vec::new(), growth: Growth::Ready, flow: upload::Flow::ZERO,
+    heaps: Vec::new(), growth: Growth::Ready, flow: upload::Flow::ZERO, churn: Churn::NEW,
 } }; KINDS]);
 
 /// Buffers placed, buffers given back, pieces lost (a buffer that took no
@@ -893,6 +952,7 @@ fn grow_sized(
         }
         None => {
             pool.heaps.push(Some(made));
+            pool.churn.on_made(crate::host::now_ms());
             pool.heaps.len() - 1
         }
     };
@@ -951,6 +1011,7 @@ fn put_back(kind: Kind, heap: usize, mut at: u64, mut len: u64) {
 
 fn release(kind: Kind, released: Option<Heap>) {
     if let Some(h) = released {
+        pools()[kind as usize].churn.on_released(crate::host::now_ms());
         crate::hostmem::heap_of_pieces_gone(kind.place(), h.size);
         COUNT[3].fetch_add(1, Ordering::Relaxed);
         drop(h);
@@ -1045,11 +1106,28 @@ pub(crate) fn trim_idle_card_spare() {
     {
         let mut pools = pools();
         if trim_card {
+            let keep_on = keeps_remade();
             'kinds: for kind in CARD_KINDS {
+                let keep_one = !urgent && !over_budget && pools[kind as usize].churn.keeps(keep_on, now);
+                let mut empties_left = if keep_one {
+                    pools[kind as usize]
+                        .heaps
+                        .iter()
+                        .filter(|h| h.as_ref().is_some_and(Heap::empty))
+                        .count()
+                } else {
+                    0
+                };
                 for slot in &mut pools[kind as usize].heaps {
+                    if keep_one && empties_left <= 1 {
+                        break;
+                    }
                     if slot.as_ref().is_some_and(|h| spare_idle_for(h.empty_since, now, idle_ms))
                         && let Some(h) = slot.take()
                     {
+                        if keep_one {
+                            empties_left = empties_left.saturating_sub(1);
+                        }
                         released.push((kind, h));
                         if !over_budget && released.len() >= TIGHT_TRIM_BATCH {
                             break 'kinds;
@@ -1079,6 +1157,27 @@ pub(crate) fn trim_idle_card_spare() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn churn_keeps_empty_heap_after_quick_remake() {
+        let mut c = Churn::default();
+        c.on_made(10);
+        assert!(!c.keeps(true, 10));
+        c.on_released(1_000);
+        assert!(!c.keeps(true, 1_000));
+        // Remake too late: no keep window.
+        c.on_made(1_000 + REMADE_WITHIN_MS + 1);
+        assert!(!c.keeps(true, 1_000 + REMADE_WITHIN_MS + 1));
+        // Remake within REMADE_WITHIN_MS: kept for KEEP_FOR_MS.
+        c.on_released(100_000);
+        let at = 100_000 + REMADE_WITHIN_MS;
+        c.on_made(at);
+        assert!(c.keeps(true, at));
+        assert!(c.keeps(true, at + KEEP_FOR_MS - 1));
+        assert!(!c.keeps(true, at + KEEP_FOR_MS));
+        assert!(!c.keeps(false, at));
+        assert_eq!((c.made, c.released, c.remade), (3, 2, 1));
+    }
 
     #[test]
     fn spare_trim_flag_and_low_ram_pc_threshold() {

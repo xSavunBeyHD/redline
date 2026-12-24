@@ -99,6 +99,31 @@ impl Default for GraphicsState {
     }
 }
 
+/// The mesh program of the title's hanging cables. One of its pipelines asks
+/// for conservative rasterization with a pixel program that fades one level of
+/// detail into the next by discarding pixels in a pattern. On Windows RDNA 3
+/// cards this hangs the AMD driver; disabling that single flag avoids the hang
+/// at the cost of slightly thinner distant cables.
+///
+/// Ported from `ka1qux/clancy-larp` `7f5937ea` (v2.1.0-test.1, GPL-3.0-or-later).
+const CABLES: &str = "38ad582f523fd7cf";
+
+fn without_conservative(asked: Option<&str>, rdna3: bool, mesh: &str) -> bool {
+    match asked {
+        Some("1") => false,
+        Some(_) => true,
+        None => rdna3 && mesh.eq_ignore_ascii_case(CABLES),
+    }
+}
+
+fn mesh_raster(mut raster: D3D12_RASTERIZER_DESC, leave_out: bool) -> (D3D12_RASTERIZER_DESC, &'static str) {
+    if !leave_out || raster.ConservativeRaster != D3D12_CONSERVATIVE_RASTERIZATION_MODE_ON {
+        return (raster, "");
+    }
+    raster.ConservativeRaster = D3D12_CONSERVATIVE_RASTERIZATION_MODE_OFF;
+    (raster, " conservative off")
+}
+
 impl GraphicsState {
     /// Whether this pipeline draws depth-tested color world geometry that is
     /// safe to compile asynchronously on background workers while skipping
@@ -1254,7 +1279,24 @@ impl HostPipeline {
         } else {
             Cow::Borrowed(g.describe())
         };
-        if mesh.is_some() {
+        if let Some(program) = mesh {
+            static ASKED: OnceLock<Option<&'static str>> = OnceLock::new();
+            let asked = *ASKED.get_or_init(|| {
+                match std::env::var("LARP_MESH_CONSERVATIVE").ok().as_deref().map(str::trim) {
+                    Some("0") => Some("0"),
+                    Some("1") => Some("1"),
+                    _ => None,
+                }
+            });
+            let rdna3 = crate::host::host_is_rdna3() && !crate::host::on_wine();
+            let (raster, change) = mesh_raster(g.rasterizer, without_conservative(asked, rdna3, &program.hash));
+            let state = if change.is_empty() { state } else { Cow::Owned(format!("{state}{change}")) };
+            if !change.is_empty() {
+                tracing::info!(
+                    ?shaders,
+                    "host mesh pipeline: made without conservative rasterization (LARP_MESH_CONSERVATIVE=1 keeps it)"
+                );
+            }
             // "triangles": the stream names its topology (`mesh_pipeline`).
             let name = super::blobs::name(
                 "mesh triangles",
@@ -1265,7 +1307,7 @@ impl HostPipeline {
             // Before the host compiles it: a crash in the driver's compiler
             // leaves this line without the "made" line after it.
             tracing::trace!(?shaders, "host pipeline: creating");
-            let pso = match mesh_pipeline(&host.device, &root, code(0), code(1), g, sample_mask, depth_bounds, &name) {
+            let pso = match mesh_pipeline(&host.device, &root, code(0), code(1), g, raster, sample_mask, depth_bounds, &name) {
                 Ok(pso) => pso,
                 // Its blob is on disk: not made now (`super::blobs::unless_on_disk`).
                 Err(_) if super::blobs::passed_over() => return None,
@@ -1647,6 +1689,7 @@ fn mesh_pipeline(
     ms: D3D12_SHADER_BYTECODE,
     ps: D3D12_SHADER_BYTECODE,
     g: &GraphicsState,
+    raster: D3D12_RASTERIZER_DESC,
     sample_mask: u32,
     depth_bounds: bool,
     name: &str,
@@ -1673,7 +1716,7 @@ fn mesh_pipeline(
             ps: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_PS, ps),
             blend: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_BLEND, host_blend(&g.blend, &g.targets)),
             mask: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_SAMPLE_MASK, sample_mask),
-            raster: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_RASTERIZER, g.rasterizer),
+            raster: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_RASTERIZER, raster),
             depth,
             targets: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_RENDER_TARGET_FORMATS, g.targets),
             dsv: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL_FORMAT, g.depth_format),
@@ -1692,7 +1735,7 @@ fn mesh_pipeline(
             ps: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_PS, ps),
             blend: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_BLEND, host_blend(&g.blend, &g.targets)),
             mask: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_SAMPLE_MASK, sample_mask),
-            raster: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_RASTERIZER, g.rasterizer),
+            raster: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_RASTERIZER, raster),
             depth: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL1, g.depth1()),
             targets: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_RENDER_TARGET_FORMATS, g.targets),
             dsv: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL_FORMAT, g.depth_format),
@@ -1706,6 +1749,33 @@ fn mesh_pipeline(
     } else {
         build(Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL, g.depth))
     }
+}
+
+/// Serializes `SetPipelineState` calls across threads to prevent driver races
+/// when the layer's own passes (indirect checks, RT, copies, filters) bind
+/// pipelines alongside title command lists.
+///
+/// Ported from `NitricAcidDev/Omega-VI` `52e998f9` (GPL-3.0-or-later).
+/// Opt out with `LARP_BIND_LOCK=0`.
+static BIND_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn bind_lock_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        !matches!(
+            std::env::var("LARP_BIND_LOCK").ok().as_deref().map(str::trim),
+            Some("0" | "off" | "OFF" | "false" | "FALSE" | "no" | "NO")
+        )
+    })
+}
+
+/// # Safety
+/// `list` must be an open command list and `pipeline` must be a live pipeline
+/// state created for the same device.
+pub(crate) unsafe fn set_pipeline(list: &ID3D12GraphicsCommandList, pipeline: &ID3D12PipelineState) {
+    let _guard = bind_lock_on().then(|| BIND_LOCK.lock().unwrap_or_else(|e| e.into_inner()));
+    // SAFETY: caller guarantees open list and live pipeline.
+    unsafe { list.SetPipelineState(pipeline) };
 }
 
 /// The bytes of shader code (none for an absent stage).
@@ -2301,5 +2371,24 @@ mod tests {
             assert_eq!(g.depth_format, DXGI_FORMAT_D24_UNORM_S8_UINT);
             assert_eq!(g.rasterizer.DepthBias, -4);
         }
+    }
+
+    #[test]
+    fn rx7000_cables_disable_conservative_raster_only_where_asked() {
+        assert!(without_conservative(None, true, CABLES));
+        assert!(!without_conservative(None, false, CABLES));
+        assert!(!without_conservative(None, true, "0000000000000000"));
+        assert!(!without_conservative(Some("1"), true, CABLES));
+        assert!(without_conservative(Some("0"), false, "0000000000000000"));
+
+        let on = D3D12_RASTERIZER_DESC {
+            ConservativeRaster: D3D12_CONSERVATIVE_RASTERIZATION_MODE_ON,
+            ..Default::default()
+        };
+        assert_eq!(mesh_raster(on, false), (on, ""));
+        let (off, tag) = mesh_raster(on, true);
+        assert_eq!(off.ConservativeRaster, D3D12_CONSERVATIVE_RASTERIZATION_MODE_OFF);
+        assert_eq!(tag, " conservative off");
+        assert_eq!(mesh_raster(off, true), (off, ""));
     }
 }

@@ -178,7 +178,7 @@ fn auto_category_target(asked: u64, process_budget: u64, physical: u64) -> u64 {
     if asked != 0 {
         return asked;
     }
-    if physical == 0 || physical >= (10 << 30) {
+    if physical == 0 || physical >= crate::cardmem::SHARE_UNDER {
         return 0;
     }
     let base = if process_budget == 0 { physical } else { process_budget.min(physical) };
@@ -2056,6 +2056,9 @@ mod tests {
         assert_eq!(auto_category_target(0, 8 << 30, 16 << 30), 0);
         assert_eq!(auto_category_target(0, 4 << 30, 16 << 30), 0);
         assert_eq!(auto_category_target(0, 10 << 30, 10 << 30), 0);
+        // RX 6700M (10,194 MiB) is above the 8.5 GiB (8,704 MiB) tight threshold.
+        assert_eq!(auto_category_target(0, 9_500 << 20, 10_194 << 20), 0);
+        assert_ne!(auto_category_target(0, 7_400 << 20, 8_150 << 20), 0);
         assert_eq!(auto_category_target(0, 16 << 30, 16 << 30), 0);
         assert_eq!(auto_category_target(0, 0, 0), 0);
         assert_eq!(auto_category_target(0, 8 << 30, 0), 0);

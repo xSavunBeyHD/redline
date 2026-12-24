@@ -1395,7 +1395,7 @@ fn keep_sr_with_rr() -> bool {
 // cutscene. Create that fallback once alongside the first RR feature when
 // the adapter has room. Never extend G-buffer lifetimes across scene cuts.
 fn prewarm_room(budget: u64, used: u64) -> bool {
-    budget >= 10 << 30 && budget.saturating_sub(used) >= 2 << 30
+    budget >= crate::cardmem::SHARE_UNDER && budget.saturating_sub(used) >= 2 << 30
 }
 
 fn prewarm_sr() -> bool {

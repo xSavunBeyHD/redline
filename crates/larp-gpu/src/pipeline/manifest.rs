@@ -52,7 +52,7 @@ const RECORD: usize = 32;
 /// Variables of these names change nothing a blob's name follows from:
 /// runtime knobs, logging, UI/presentation toggles, stall and crash
 /// diagnostics, and this switch itself.
-const RUNTIME_ONLY: [&str; 83] = [
+const RUNTIME_ONLY: [&str; 85] = [
     // The wait after ray-tracing structure builds (`crate::rt`): recording only.
     "LARP_RT_SCOPED_BARRIERS",
     // Structure copy waits (`crate::barriers::rtas_copy_barrier`): recording only.
@@ -65,6 +65,10 @@ const RUNTIME_ONLY: [&str; 83] = [
     "LARP_D16_BIAS",
     // Experimental FSR 4 model selector (needs 4.1.2 DLL; no shader/pipeline effect).
     "LARP_FSR4_MODEL",
+    // Serializes SetPipelineState across threads (Omega-VI 52e998f9).
+    "LARP_BIND_LOCK",
+    // RX 7000 hanging cables conservative-raster toggle (clancy-larp 7f5937ea).
+    "LARP_MESH_CONSERVATIVE",
     // Card heap sizing overrides never change shader/pipeline descriptions.
     "LARP_CARD_HEAP_MB",
     "LARP_RT_CARD_HEAP_MB",
@@ -168,6 +172,8 @@ const VRAM_RUNTIME_ONLY: &[&str] = &[
     "LARP_RESOLVE_CHECK",
     "LARP_RT_COUNTS",
     "LARP_RT_TRIM_LIVE",
+    "LARP_TIGHT_BUDGET",
+    "LARP_HEAP_KEEP",
 ];
 /// Nor do those with these prefixes.
 const RUNTIME_ONLY_PREFIXES: [&str; 3] = ["LARP_PRELOAD_", "LARP_LOG_", "LARP_FRAME_WARP"];

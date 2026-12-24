@@ -2847,7 +2847,7 @@ fn record_plane_pass(
     unsafe {
         list.SetDescriptorHeaps(&[Some(pass.views.clone())]);
         list.SetGraphicsRootSignature(&root);
-        list.SetPipelineState(&pipeline);
+        crate::pipeline::host::set_pipeline(&list, &pipeline);
         list.IASetPrimitiveTopology(
             windows::Win32::Graphics::Direct3D::D3D_PRIMITIVE_TOPOLOGY(4),
         );
@@ -7957,7 +7957,7 @@ impl Host {
                     dst, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
                 )]);
                 list.SetComputeRootSignature(&scatter.root);
-                list.SetPipelineState(&scatter.pso);
+                crate::pipeline::host::set_pipeline(&list, &scatter.pso);
                 list.SetComputeRootShaderResourceView(1, entries_va);
                 list.SetComputeRootUnorderedAccessView(3, dst.GetGPUVirtualAddress());
                 let mut entry = 0;
@@ -9116,7 +9116,7 @@ impl Host {
                         // pieces and flags those whose hash is another.
                         if !hash_bound {
                             list.SetComputeRootSignature(&work.root);
-                            list.SetPipelineState(&work.pso);
+                            crate::pipeline::host::set_pipeline(&list, &work.pso);
                             list.SetComputeRootUnorderedAccessView(3, work.differs.0.GetGPUVirtualAddress());
                             hash_bound = true;
                         }
@@ -9269,7 +9269,7 @@ impl Host {
                         },
                     }]);
                     list.SetComputeRootSignature(&work.root);
-                    list.SetPipelineState(&work.pso);
+                    crate::pipeline::host::set_pipeline(&list, &work.pso);
                     list.SetComputeRootUnorderedAccessView(3, work.differs.0.GetGPUVirtualAddress());
                     for r in plan.ranges.iter().filter(|r| r.compared) {
                         let Some((_, Some(before), size)) = r.shadow.card_sides() else {
@@ -9298,7 +9298,7 @@ impl Host {
                             },
                         }]);
                         list.SetComputeRootSignature(&inflight.root);
-                        list.SetPipelineState(&inflight.pso);
+                        crate::pipeline::host::set_pipeline(&list, &inflight.pso);
                         list.SetComputeRootUnorderedAccessView(2, work.differs.0.GetGPUVirtualAddress());
                         list.SetComputeRootUnorderedAccessView(3, inflight.table.0.GetGPUVirtualAddress());
                         list.SetComputeRootUnorderedAccessView(4, inflight.fetched.0.GetGPUVirtualAddress());

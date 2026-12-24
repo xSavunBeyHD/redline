@@ -225,7 +225,7 @@ impl Pass {
         unsafe {
             list.SetDescriptorHeaps(&[Some(self.views.clone())]);
             list.SetGraphicsRootSignature(&self.root);
-            list.SetPipelineState(pipeline);
+            crate::pipeline::host::set_pipeline(list, pipeline);
             list.OMSetRenderTargets(1, Some(&target), false, None);
             list.IASetPrimitiveTopology(windows::Win32::Graphics::Direct3D::D3D_PRIMITIVE_TOPOLOGY(4));
         }

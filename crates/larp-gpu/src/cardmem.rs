@@ -753,22 +753,35 @@ fn packs_on(amd: bool, budget: u64) -> bool {
     amd && budget < ALIAS_SHARE_UNDER
 }
 
-/// Whether the card's budget is under [`SHARE_UNDER`] (e.g. 8 GB GPUs),
-/// independent of `LARP_ALIAS_SHARE`: used to pick smaller streamed-texture
-/// pool blocks to curb heap slack and WDDM paging near the VRAM budget.
+/// Whether the card's budget is under [`SHARE_UNDER`] (`8.5 GiB`, e.g. 8 GB
+/// GPUs), independent of `LARP_ALIAS_SHARE`: used to pick smaller
+/// streamed-texture pool blocks to curb heap slack and WDDM paging near the
+/// VRAM budget. Set `LARP_TIGHT_BUDGET=0|1` to override.
 pub(crate) fn tight_budget() -> bool {
     static TIGHT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     match TIGHT.get() {
         Some(&tight) => tight,
-        None => figures().is_some_and(|f| *TIGHT.get_or_init(|| f.budget < SHARE_UNDER)),
+        None => {
+            if let Some(forced) = std::env::var("LARP_TIGHT_BUDGET").ok().and_then(|v| {
+                match v.trim().to_ascii_lowercase().as_str() {
+                    "1" | "on" | "true" | "yes" => Some(true),
+                    "0" | "off" | "false" | "no" => Some(false),
+                    _ => None,
+                }
+            }) {
+                return *TIGHT.get_or_init(|| forced);
+            }
+            figures().is_some_and(|f| *TIGHT.get_or_init(|| f.budget < SHARE_UNDER))
+        }
     }
 }
 
-/// The budget under which the alias pool's host copies share memory
-/// ([`share_pool`]): as a Series S, with a host copy each, the layer held
-/// 9.4 to 9.7 GB on the card. (The system's budget is under the card's
-/// size: a card of 10 GB has about 9.)
-pub(crate) const SHARE_UNDER: u64 = 10 << 30;
+/// The budget under which tight 8 GB VRAM policies kick in (`8.5 GiB` =
+/// `8,704 MiB`): keeps true 8 GB cards (e.g. RX 6600 ~8,150 MiB) in tight
+/// mode while keeping 10 GB cards such as RX 6700M (`10,194 MiB`) out of it.
+///
+/// Reference: `victory-bogdy v3.1.1` 8.5 GiB threshold (GPL-3.0-or-later).
+pub(crate) const SHARE_UNDER: u64 = 8704 << 20;
 
 /// The budget under which the alias pool's host copies share memory
 /// ([`share_pool`]): cards up to 16 GB. On an RX 9070 XT sharing held 650 MB
