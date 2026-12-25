@@ -1015,9 +1015,9 @@ pub(crate) struct Barrier {
 
 /// The barrier on host resources, or `None` if it names a resource the host
 /// GPU does not have (buffers so far), or is a transition of a texture:
-/// recorded here as the texture barrier it stands for
-/// (`crate::barriers::title_transition`).
-fn host_barrier(list: &crate::host::HostList, b: &Barrier) -> Option<Barrier> {
+/// collected into `moved` so the whole call's texture transitions go to the
+/// host as one enhanced-barrier group (`crate::barriers::title_transitions`).
+fn host_barrier(b: &Barrier, moved: &mut Vec<(usize, u32, u32, u32)>) -> Option<Barrier> {
     use windows::core::Interface;
     // A title texture's host texture is named by enhanced barriers alone
     // (`crate::barriers`): a legacy barrier that names one names no
@@ -1036,7 +1036,7 @@ fn host_barrier(list: &crate::host::HostList, b: &Barrier) -> Option<Barrier> {
             }
             if crate::resource::host_side(b.first).is_some() {
                 let (subresource, before) = (b.second as u32, (b.second >> 32) as u32);
-                crate::barriers::title_transition(list, b.first as usize, subresource, before, b.last as u32);
+                moved.push((b.first as usize, subresource, before, b.last as u32));
             }
             None
         }
@@ -1086,6 +1086,7 @@ extern "system" fn barrier(this: This, count: u32, barriers: *const Barrier) -> 
     let _zone = larp_tracy::zone_fine!("list: barrier");
     thread_local! {
         static LEGACY: std::cell::RefCell<Vec<Barrier>> = const { std::cell::RefCell::new(Vec::new()) };
+        static MOVED: std::cell::RefCell<Vec<(usize, u32, u32, u32)>> = const { std::cell::RefCell::new(Vec::new()) };
     }
     if let Some(list) = host_list(this)
         && !barriers.is_null()
@@ -1095,7 +1096,11 @@ extern "system" fn barrier(this: This, count: u32, barriers: *const Barrier) -> 
         let barriers = unsafe { std::slice::from_raw_parts(barriers, count as usize) };
         LEGACY.with_borrow_mut(|host| {
             host.clear();
-            host.extend(barriers.iter().filter_map(|b| host_barrier(list, b)));
+            MOVED.with_borrow_mut(|moved| {
+                moved.clear();
+                host.extend(barriers.iter().filter_map(|b| host_barrier(b, moved)));
+                crate::barriers::title_transitions(list, moved);
+            });
             // Buffers have host copies, not resources the barrier can name:
             // a barrier on one waits for every shader write before it.
             if barriers.iter().any(|b| {
