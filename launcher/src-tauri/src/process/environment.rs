@@ -622,8 +622,12 @@ fn build_for_adapter(
     }
     ctx.play(&mut child, config);
     child.args(["--console", &launch.console]);
+    let stream_budget = effective_stream_budget(
+        launch.stream_budget,
+        crate::hardware::detect().vram_bytes.unwrap_or(0) as u64,
+    );
     for (flag, value) in [
-        ("--stream-budget", launch.stream_budget),
+        ("--stream-budget", stream_budget),
         ("--card-budget", launch.card_budget),
     ] {
         if let Some(value) = value {
@@ -638,6 +642,35 @@ fn build_for_adapter(
         child.arg("-skipToIIS");
     }
     Ok(child)
+}
+
+/// On `<= 8.5 GiB` VRAM GPUs (e.g. RX 6600 8 GB), apply a safe `2000 MiB`
+/// streaming budget when the user left `stream_budget` on auto (`None`),
+/// preventing the larger ~3977 MiB automatic pool from overflowing Windows'
+/// ~7 GB D3D12 budget. Explicit user values are always preserved.
+pub(super) fn effective_stream_budget(configured: Option<u64>, vram_bytes: u64) -> Option<u64> {
+    const TIGHT_VRAM_LIMIT: u64 = 8_704 << 20; // 8.5 GiB
+    const SAFE_DEFAULT_MIB: u64 = 2000;
+    configured.or_else(|| {
+        (vram_bytes != 0 && vram_bytes <= TIGHT_VRAM_LIMIT).then_some(SAFE_DEFAULT_MIB)
+    })
+}
+
+#[cfg(test)]
+mod stream_budget_tests {
+    use super::effective_stream_budget;
+
+    #[test]
+    fn auto_stream_budget_caps_tight_vram_gpus_at_2000_mib() {
+        assert_eq!(effective_stream_budget(None, 8 << 30), Some(2000));
+        assert_eq!(effective_stream_budget(None, 8_704 << 20), Some(2000));
+        assert_eq!(effective_stream_budget(None, (8_704 << 20) + 1), None);
+        assert_eq!(effective_stream_budget(None, 12 << 30), None);
+        assert_eq!(effective_stream_budget(None, 0), None);
+        // Explicit user choice always wins.
+        assert_eq!(effective_stream_budget(Some(2500), 8 << 30), Some(2500));
+        assert_eq!(effective_stream_budget(Some(1500), 12 << 30), Some(1500));
+    }
 }
 
 /// The RDNA 4 memory defaults that `already_set` (the launcher's own
