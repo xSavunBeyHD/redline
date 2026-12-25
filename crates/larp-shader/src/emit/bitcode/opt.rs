@@ -6090,7 +6090,11 @@ impl Module {
         for (idx, f) in self.funcs.iter().enumerate() {
             let name = f.name.as_str();
             let short = name.strip_prefix("dx.op.").unwrap_or(name);
-            buf_load.push(short.starts_with("rawBufferLoad") || short.starts_with("bufferLoad"));
+            buf_load.push(
+                short.starts_with("rawBufferLoad")
+                    || short.starts_with("bufferLoad")
+                    || (self.windows && short.starts_with("cbufferLoad")),
+            );
             if name == "dx.op.annotateHandle" {
                 annotate = Some(idx as u32);
             } else if name == "dx.op.createHandleFromBinding" {

@@ -113,7 +113,7 @@
     // in EXEC. The other first-lane reads are of values made of scalars (light records read
     // with `s_buffer_load`, squared, normalised and converted in VGPRs: 0x35b8, 0x3824-0x3854,
     // 0x38a0, 0x3960, 0x3980, 0x3ab0-0x3b00, 0x401c, 0x414c, 0x4168).
-    (0x2561_af95_77c4_7289, Rule::WaveWideMade),
+    (0x2561_af95_77c4_7289, Rule::OwnWaves),
     // CS_DeferredFallbacksAlpha_SkyProbe (8 x 8 x 1). Wave-wide values: the OR over the wave of
     // the lanes' probe-mask words (0x1ff0 and 0x2d38: `WaveActiveBitOr` expanded, over the word
     // loop s59 = 0, 1), whose set bits the wave walks (0x2068-0x2324, 0x2db0-0x3054) with every

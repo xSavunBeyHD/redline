@@ -351,9 +351,52 @@ pub(super) enum Rule {
     /// and the reservation's base through group memory, and loses one host wave's slots on a
     /// host: the entry's comment says what was seen.
     LocalWaves,
+    /// A console wave64 compute program on a host of 32-lane waves: before any other form, each
+    /// host wave as a wave of its own (`lower::with_local_waves_any`), whatever its wave-wide
+    /// values are for. For a program where they only say which work the wave does together (a
+    /// loop over the lights any of its lanes needs), each lane picking its own out of it: half a
+    /// console wave does its own lanes' work, and gives each of them the same. No group barrier,
+    /// so the two halves never wait for each other. The entry's comment goes through the values.
+    OwnWaves,
 }
 
 const WHOLE: &[(u64, Rule)] = include!("by_hash/whole.rs");
+
+/// Programs that read their tables' constants, at places their code fixes, through the
+/// constant windows (`super::shader::WINDOWS`) rather than the heap's raw view: a load of
+/// a raw view is a texture unit's, one for every lane, where the constant cache serves the
+/// whole wave at once. Adapted from Kosko4578/yotikz v4.3 (`by_hash/windows.rs`).
+const WINDOWS: &[u64] = include!("by_hash/windows.rs");
+
+/// Whether program `h` reads its tables' constants through the constant windows: those of
+/// [`WINDOWS`]; none with `LARP_CONSTANT_WINDOWS=0`, every program with
+/// `LARP_CONSTANT_WINDOWS=all` (to measure). Part of a kept translation's key
+/// (`emit::key::LATER_SWITCHES`).
+pub fn windowed(h: u64) -> bool {
+    static MODE: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
+    match *MODE.get_or_init(|| match std::env::var("LARP_CONSTANT_WINDOWS").as_deref() {
+        Ok("0") => 0,
+        Ok("all") => 2,
+        _ => 1,
+    }) {
+        0 => false,
+        2 => true,
+        _ => WINDOWS.contains(&h),
+    }
+}
+
+/// Constants a program takes less of than the title gives, as the player asks: the program,
+/// the place of the constant view (`Lower::table_place`: its table's root parameter, its
+/// dword there), the constant's byte in the view, and the layer's value
+/// (`super::shader::LAYER_VALUES`) that says how much of it to take off: 0, as before the
+/// host puts one there, leaves the title's own.
+const LESSENED: &[(u64, (u8, u32), u32, u32)] = include!("by_hash/lessened.rs");
+
+/// The layer's value that says how much to take off byte `byte` of the constant view at
+/// `place` in program `h`, if any.
+pub(super) fn lessened(h: u64, place: (u8, u32), byte: u32) -> Option<u32> {
+    LESSENED.iter().find(|&&(k, p, b, _)| k == h && p == place && b == byte).map(|&(_, _, _, v)| v)
+}
 
 /// Optimization profile selected for a single program by hash (`PROFILES` or
 /// `LARP_SHADER_PROFILES`), trading cross-block CSE, hoisting, and
@@ -993,6 +1036,7 @@ pub fn rules_for(container: &[u8]) -> [u8; 32] {
             Rule::ConsoleBranches => 2,
             Rule::WaveWideMade => 3,
             Rule::LocalWaves => 4,
+            Rule::OwnWaves => 5,
         });
         any = true;
     }
@@ -1050,6 +1094,18 @@ pub fn rules_for(container: &[u8]) -> [u8; 32] {
     }
     if stripped_gone_of(h) {
         f.u64(6);
+        any = true;
+    }
+    if windowed(h) {
+        f.u64(17);
+        any = true;
+    }
+    for &(_, (slot, dword), byte, value) in LESSENED.iter().filter(|&&(k, ..)| k == h) {
+        f.u64(18);
+        f.u64(u64::from(slot));
+        f.u32(dword);
+        f.u32(byte);
+        f.u32(value);
         any = true;
     }
     any |= feed_water_fallback(&mut f, h);

@@ -39,7 +39,7 @@ fn reflection_rules_match_only_the_stored_code_and_key_their_lds() {
     }
     for (fnv, count, allocation) in [
         (OPAQUE, 10, Some(4608)),
-        (ALPHA, 15, Some(4608)),
+        (ALPHA, 16, Some(4608)),
         (STD, 10, None),
         (FULL, 10, None),
         (WATER, if super::water_taps_enabled() { 7 } else { 5 }, None),
@@ -117,7 +117,7 @@ fn the_cache_has_sixteen_entries_a_column() {
             ALPHA,
             &[
                 0x2d0, 0x39c, 0x470, 0x8c8, 0xa48, 0xab0, 0xb6c, 0xbd0, 0xc98, 0xd00, 0xdd8,
-                0x1008, 0x1020, 0x12b8, 0x12d0,
+                0x1008, 0x1020, 0x12b8, 0x12d0, 0x140c,
             ][..],
         ),
     ] {
@@ -147,9 +147,13 @@ fn the_cache_has_sixteen_entries_a_column() {
             "ds_read_b32 v42, v42 offset:3332",
         ]
     );
-    // 34992f2b65a789a5: the same, with its nine `<< 3` of an x.
+    // 34992f2b65a789a5: the same, with its nine `<< 3` of an x (excluding the 0x140c variance floor).
+    let alpha_cache_words: Vec<u32> = code_rules_for(length(ALPHA), ALPHA)
+        .filter(|r| r.from < 0x1400)
+        .flat_map(|r| r.words.iter().copied())
+        .collect();
     assert_eq!(
-        text(&resolve_words(ALPHA)),
+        text(&alpha_cache_words),
         [
             "v_and_b32 v14, 15, v6",
             "v_lshrrev_b32 v15, 4, v6",

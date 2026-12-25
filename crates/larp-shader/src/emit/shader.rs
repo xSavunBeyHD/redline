@@ -83,6 +83,13 @@ pub const VIEW_SIGNED: u32 = 1 << 30;
 /// there instead.
 pub const SLOT_SHIFTS: u8 = 253;
 
+/// Where the layer puts values of its own for the programs that ask for
+/// them: the dwords of the [`SLOT_SHIFTS`] buffer from this one on, past
+/// every slot's. The table is bound to every program that reads a table's
+/// buffers, so a value needs no binding.
+/// (0: final picture sharpening strength, 1: haze blur width, 2: light grain share)
+pub const LAYER_VALUES: u32 = 2_000_000;
+
 /// The [`SLOT_SHIFTS`] dword of a host view heap slot that shows a host
 /// ray-tracing structure (`larp_gpu::rt::show`), and of no other slot. A
 /// replacement that picks a structure from the view heap by a slot it reads
@@ -217,6 +224,31 @@ pub mod mesh_report_cell {
 /// writable; where it does not, the slot is null and the adds do nothing.
 pub fn mesh_report_slot() -> u32 {
     heap_view_slot() + 2
+}
+
+/// Constant windows: the title memory the card reads in place, shown again as
+/// constant buffers of [`WINDOW_BYTES`] bytes, window `k` from byte
+/// `k * WINDOW_STEP` on, at the view-heap slots from [`windows_slot`] on. A
+/// constant view whose dword has [`CONSTANTS_IN_HEAP`] set at `units` (of 16
+/// bytes) has its first [`WINDOW_STEP`] bytes in window `units >> 11`, from
+/// row `units & 2047` on. The programs of `by_hash::WINDOWS` read their tables'
+/// constants at places their code fixes so: through the card's constant cache,
+/// where a raw view's read is a texture unit's, one for every lane.
+///
+/// For those programs the host names a constant view that does not lie there
+/// by the first of two slots: a raw view of its constants, then a constant
+/// buffer view of them.
+pub const WINDOWS: u32 = 1 << 13;
+/// See [`WINDOWS`].
+pub const WINDOW_STEP: u32 = 1 << 15;
+/// See [`WINDOWS`]: the most a constant buffer view shows.
+pub const WINDOW_BYTES: u32 = 1 << 16;
+
+/// The view-heap slot of constant window 0 ([`WINDOWS`]): behind the loop
+/// report's ([`loop_report_slot`]) and mesh report's ([`mesh_report_slot`]),
+/// the same in every shader translated under one limit.
+pub fn windows_slot() -> u32 {
+    heap_view_slot() + 3
 }
 
 /// Title memory by address (`resource::MEMORY`): console code reads and

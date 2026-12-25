@@ -107,7 +107,7 @@ mod partial_wave_tests;
 #[cfg(test)]
 mod buffer_tests;
 pub(crate) mod by_hash;
-pub use by_hash::{classifier_uint, code_key, rules_for};
+pub use by_hash::{classifier_uint, code_key, rules_for, windowed};
 pub mod sites;
 mod container;
 mod counted;
@@ -151,14 +151,14 @@ pub use lower::{
 };
 pub use rect::rect_list_gs;
 pub use shader::{
-    BYTES_IN_HEAP, CONSTANTS_IN_HEAP, CONSTANTS_REACH, MEMORY_FAULTS, MEMORY_PAGES,
+    BYTES_IN_HEAP, CONSTANTS_IN_HEAP, CONSTANTS_REACH, LAYER_VALUES, MEMORY_FAULTS, MEMORY_PAGES,
     PROMOTED_CBV_BASE, PROMOTED_SRV_BASE, PROMOTED_TABLE_SRV_SPACE, ROOT_CBV_SPACE,
     SAMPLER_SPACE, SHIFT_PACK_SHIFT, SLOT_FAULTS, SLOT_MEMORY, SHIFT_STRUCTURE, SLOT_SHIFTS,
     SLOT_STRIDES, SLOT_STRIDES_COUNT, SLOT_STRIDE_CBV, SLOT_TABLES, TABLE_SLOT_MASK,
     USER_DATA_SPACE, USER_GROUP_BASE, USER_MEMORY_BASE, USER_PROMOTED_SRV_SHIFTS,
     USER_QUAD_MASK, USER_ZERO, USER_VIEW_ADDRESS, USER_VIEW_BIAS, VIEW_INTEGER, VIEW_SIGNED,
-    VIEW_STRIDE_BITS, heap_view_slot, set_view_heap_limit, set_view_title_limit,
-    view_heap_limit, view_title_limit,
+    VIEW_STRIDE_BITS, WINDOW_BYTES, WINDOW_STEP, WINDOWS, heap_view_slot, set_view_heap_limit,
+    set_view_title_limit, view_heap_limit, view_title_limit, windows_slot,
 };
 pub use shader::{LOOP_REPORT_ENTRIES, loop_report_read, loop_report_slot};
 pub use shader::{f16_alu_enabled, set_native_16bit_supported};
@@ -1460,6 +1460,18 @@ fn choose_form(
         let local = lower::with_local_waves(|| emit_program(c, native, p, st, io, res));
         if matches!(&local, Ok((_, wave)) if *wave != Some(64)) {
             return local.map(|(shader, _)| shader);
+        }
+    }
+    // A program named in [`by_hash`]: each host wave as a wave of its own, whatever its
+    // wave-wide values are for (the entry says why half a console wave's do as well).
+    if by_hash::rule(c) == Some(by_hash::Rule::OwnWaves)
+        && native.stage == HwStage::Cs
+        && native.wave64
+        && host_uses_wave32()
+    {
+        let own = lower::with_local_waves_any(|| emit_program(c, native, p, st, io, res));
+        if matches!(&own, Ok((_, wave)) if *wave != Some(64)) {
+            return own.map(|(shader, _)| shader);
         }
     }
     let original = emit_program(c, native, p, st, io, res);
