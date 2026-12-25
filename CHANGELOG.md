@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.3.0 — high-res frame pacing, DirectStorage buffer reuse, submit-ahead linger/coalescing, 8 GB default heaps, precompile poison guard
+
+Zero shader rebuild required (`DxcCache` and `crates/larp-shader` untouched).
+
+On an RX 6600 (8 GB) test PC (`i5-14400F`, 16 GB RAM, 1080p FSR 3.1 Quality, Series S, Frame Generation OFF), `v0.3.0` (`pgo=off` 0A) improved from **29.43 avg / 24.60 min / 32.50 max FPS** (`34.17 ms`, `prep=5.47 ms`) on `v0.2.1` (`c231b1e`) to **33.33 avg / 29.40 min / 40.30 max FPS** (`30.21 ms`, **+13.3% avg FPS**, **+19.5% min FPS**); the final PGO-ON + Fat LTO + CGU=1 build runs at **`prep=3.1–4.2 ms`**, `dropped=0`, zero crashes.
+
+- **High-resolution waitable timer frame pacing (`crates/larp-gpu/src/frame.rs`, `4e62136`)**: uses Windows `CreateWaitableTimerExW(..., CREATE_WAITABLE_TIMER_HIGH_RESOLUTION)` with a `250 µs` spin margin and safe fallback to `std::thread::sleep` + `1500 µs`.
+- **DirectStorage reusable non-zeroed thread-local read buffer (`crates/larp-hle/src/modules/dstorage.rs`, `6cac331`)**: safe RAII `SourceBytes` + 4 MiB thread-local `READ_BUF` eliminates per-read `vec![0; size]` allocations and zeroing.
+- **Adaptive spin-linger & Execute/Signal coalescing (`crates/larp-gpu/src/submitahead.rs`, `crates/larp-gpu/src/queue.rs`, `33b2734`)**: `150 µs` lock-free spin-linger during active bursts and consecutive independent `Ahead` + riding `Signal` coalescing (`LARP_SUBMIT_AHEAD=1` opt-in).
+- **Tighter `<= 8.5 GiB` VRAM default `Card` / `CardRt` heaps (`crates/larp-gpu/src/heaps.rs`, `45ba967`)**: automatic `16 MiB` Card / `4 MiB` CardRt heaps for `<= 8 GB` GPUs (`LARP_CARD_HEAP_MB` / `LARP_RT_CARD_HEAP_MB` overrides preserved).
+- **Automatic precompile crash-poisoning guard (`crates/larp-gpu/src/pipeline/make.rs`, `7b482db`)**: `precompile-poisoned.txt` + `precompile-inflight.log` automatically quarantines and skips pipelines that crash the driver compiler (`LARP_POISON_GUARD=0` disables).
+
 ## 1.5.0-pre.2 — upstream VODKA 0.8.1 shader GPU passes, experimental XeSS 6x frame generation, launcher fixes
 
 Ports upstream VODKA 0.8.1's shader translator GPU passes (#410), adds experimental 6x XeSS frame generation (#411), and fixes launcher diagnostic preset layout and shader pack checks (#392).
