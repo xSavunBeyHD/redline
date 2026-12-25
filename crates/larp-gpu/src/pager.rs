@@ -231,6 +231,115 @@ fn env_stream_budget_bytes() -> u64 {
         .map_or(0, |mb| (mb << 20) & !0xFFFF)
 }
 
+/// Optional lower starting streaming target in bytes (`LARP_STREAM_START`, in
+/// MiB; ported from `Kosko4578/yotikz` `61a81b14`, GPL-3.0-or-later). Starts
+/// below the session ceiling and lets [`follow_card`] raise categories while
+/// card VRAM has headroom.
+fn start_budget_bytes() -> Option<u64> {
+    std::env::var("LARP_STREAM_START")
+        .ok()?
+        .trim()
+        .parse::<u64>()
+        .ok()
+        .filter(|mb| (512..=65_536).contains(mb))
+        .map(|mb| (mb << 20) & !0xFFFF)
+}
+
+/// Baseline category budgets (`(ceiling_target, native_pool, native_categories)`)
+/// recorded at pager init so [`follow_card`] can dynamically scale categories
+/// under VRAM pressure without ever exceeding `ceiling_target` or starving
+/// [`SMALL_CATEGORY`] budgets.
+static FOLLOW_BASE: std::sync::Mutex<Option<(u64, u64, [u64; CATEGORIES])>> =
+    std::sync::Mutex::new(None);
+/// Current dynamic streaming category target in force ([`follow_card`]).
+static FOLLOW_NOW: AtomicU64 = AtomicU64::new(0);
+/// `(last_checked, last_lowered)` timestamps for [`follow_card`].
+static FOLLOW_AT: std::sync::Mutex<(Option<std::time::Instant>, Option<std::time::Instant>)> =
+    std::sync::Mutex::new((None, None));
+const FOLLOW_SETTLES: std::time::Duration = std::time::Duration::from_secs(4);
+
+fn write_scaled_categories(native_categories: &[u64; CATEGORIES], target: u64, native_pool: u64) {
+    let t = title();
+    for (i, &c) in native_categories.iter().enumerate() {
+        let next = scaled(c, target, native_pool);
+        // SAFETY: the title's ten category budgets, eight aligned bytes each.
+        unsafe { ((t.categories + i * 8) as *mut u64).write_volatile(next) };
+    }
+}
+
+/// Next dynamic streaming category target given active card budget `card`,
+/// card usage `used`, reclaimable layer spare `spare`, current target `now`,
+/// launch ceiling `full`, and title pool usage `pool` (ported from
+/// `Kosko4578/yotikz` `61a81b14`, GPL-3.0-or-later).
+fn wanted_stream_target(card: u64, used: u64, spare: u64, now: u64, full: u64, pool: u64) -> u64 {
+    let least = (full / 2).max(1 << 30).min(full);
+    (if used > card {
+        now.min(pool)
+            .saturating_sub((used - card).min(512 << 20))
+            .max(least)
+            .min(now)
+    } else if used.saturating_sub(spare) + (512 << 20) < card && pool + (256 << 20) > now {
+        (now + (128 << 20)).min(full)
+    } else {
+        now
+    }) & !0xFFFF
+}
+
+/// Dynamically adjusts streaming category budgets to follow the card's active
+/// VRAM budget (`LARP_STREAM_FOLLOW=0` disables). Never exceeds the launch
+/// target (preserving the `<= 8.5 GiB` `2000 MiB` safe cap) and keeps
+/// [`SMALL_CATEGORY`] budgets untouched.
+pub(crate) fn follow_card(card: u64, used: u64, target: u64, spare: u64) {
+    static ON: OnceLock<bool> = OnceLock::new();
+    if !*ON.get_or_init(|| {
+        !matches!(
+            std::env::var("LARP_STREAM_FOLLOW").ok().as_deref().map(str::trim),
+            Some("0" | "off" | "OFF" | "false" | "FALSE")
+        )
+    }) {
+        return;
+    }
+    let Some((full, native_pool, native_categories)) =
+        *FOLLOW_BASE.lock().unwrap_or_else(|e| e.into_inner())
+    else {
+        return;
+    };
+    let mut at = FOLLOW_AT.lock().unwrap_or_else(|e| e.into_inner());
+    let (looked, lowered) = *at;
+    if looked.is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(2)) {
+        return;
+    }
+    at.0 = Some(std::time::Instant::now());
+    let t = title();
+    // SAFETY: the title's pool usage counter, eight aligned bytes.
+    let pool = unsafe { (t.used as *const u64).read_volatile() };
+    let now = FOLLOW_NOW.load(Relaxed);
+    let mut want = wanted_stream_target(card, used, spare, now, full, pool);
+    if want < now && lowered.is_some_and(|t| t.elapsed() < FOLLOW_SETTLES) {
+        want = now;
+    }
+    if want == now {
+        return;
+    }
+    if want < now {
+        at.1 = at.0;
+    }
+    drop(at);
+    write_scaled_categories(&native_categories, want, native_pool);
+    FOLLOW_NOW.store(want, Relaxed);
+    tracing::info!(
+        "streamed memory: card budget {} MB, {} MB used (target {} MB; {} MB spare), pool {} MB: \
+         category target {} MB -> {} MB (LARP_STREAM_FOLLOW)",
+        card >> 20,
+        used >> 20,
+        target >> 20,
+        spare >> 20,
+        pool >> 20,
+        now >> 20,
+        want >> 20
+    );
+}
+
 fn lower_categories() {
     let cli_asked = ASKED.load(Relaxed) & !0xFFFF;
     let (asked, source) = if cli_asked != 0 {
@@ -246,29 +355,45 @@ fn lower_categories() {
     let physical = crate::host::host().map_or(0, |h| h.adapter_memory());
     let process = crate::cardmem::figures().map_or(0, |f| f.budget);
     let asked = auto_category_target(asked, process, physical);
-    if asked == 0 {
-        return;
-    }
     let t = title();
     // SAFETY: init is paused and the title's native pool counter is live.
     let own = unsafe { (t.budget as *const u64).read_volatile() };
-    if own == 0 || asked >= own {
-        tracing::warn!(
-            asked_mb = asked >> 20,
-            title_mb = own >> 20,
-            "streamed memory: the category target ({}) is not below the native pool; category budgets stay unchanged",
-            source
-        );
+    if own == 0 {
+        return;
+    }
+    let mut native_categories = [0u64; CATEGORIES];
+    for (i, c) in native_categories.iter_mut().enumerate() {
+        // SAFETY: the title's ten category budgets, eight aligned bytes each.
+        *c = unsafe { ((t.categories + i * 8) as *const u64).read_volatile() };
+    }
+    let ceiling = if asked != 0 && asked < own {
+        asked
+    } else {
+        if asked != 0 {
+            tracing::warn!(
+                asked_mb = asked >> 20,
+                title_mb = own >> 20,
+                "streamed memory: the category target ({}) is not below the native pool; category budgets stay unchanged",
+                source
+            );
+        }
+        own
+    };
+    let start = start_budget_bytes().map_or(ceiling, |s| s.min(ceiling)) & !0xFFFF;
+    *FOLLOW_BASE.lock().unwrap_or_else(|e| e.into_inner()) = Some((ceiling, own, native_categories));
+    FOLLOW_NOW.store(start, Relaxed);
+    if start >= own {
         return;
     }
     // SAFETY: init is paused in the pager's open, before any hand-out;
     // the resolved counters and ten categories are live title memory.
-    let Some(categories) = (unsafe { scale_categories(t, asked) }) else { return };
+    let Some(categories) = (unsafe { scale_categories(t, start) }) else { return };
     let mb = |i: usize| categories.iter().map(|c| format!("{:.1}", c[i] as f64 / 1048576.0)).collect::<Vec<_>>().join(", ");
     tracing::info!(
-        "streamed memory: the native total pool stays {} MB; category target {} MB ({}), category budgets from {} MB to {} MB",
+        "streamed memory: the native total pool stays {} MB; category target {} MB (ceiling {} MB, {}), category budgets from {} MB to {} MB",
         own >> 20,
-        asked >> 20,
+        start >> 20,
+        ceiling >> 20,
         source,
         mb(0),
         mb(1)
@@ -2677,5 +2802,25 @@ mod tests {
             }
         }
         assert_eq!(TEST_USED.load(Relaxed), 0);
+    }
+
+    #[test]
+    fn wanted_stream_target_follows_card_budget_and_respects_ceiling() {
+        const MB: u64 = 1 << 20;
+        let next = |card: u64, used: u64, spare: u64, now: u64, full: u64, pool: u64| {
+            wanted_stream_target(card * MB, used * MB, spare * MB, now * MB, full * MB, pool * MB) / MB
+        };
+        // Over budget: lowers from min(now, pool) by at most 512 MiB, never below max(full/2, 1 GiB).
+        assert_eq!(next(5900, 6900, 0, 3977, 3977, 2580), 2068);
+        assert_eq!(next(5900, 6000, 0, 3977, 3977, 2580), 2480);
+        assert_eq!(next(5900, 6900, 0, 2068, 3977, 2300), 1988);
+        // Safe 2000 MiB ceiling on 8 GB cards: lowers under pressure and recovers up to 2000 MiB (never past it).
+        assert_eq!(next(6900, 7200, 0, 2000, 2000, 1900), 1600);
+        assert_eq!(next(6900, 6100, 0, 1600, 2000, 1500), 1728);
+        assert_eq!(next(6900, 5800, 0, 1950, 2000, 1900), 2000);
+        // Reclaimable layer spare is subtracted from used when checking recovery headroom.
+        assert_eq!(next(6900, 6600, 400, 1600, 2000, 1500), 1728);
+        // Does not raise when pool is far below current target (e.g. during initial load).
+        assert_eq!(next(6900, 2000, 0, 1600, 2000, 300), 1600);
     }
 }

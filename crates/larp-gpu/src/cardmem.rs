@@ -189,7 +189,16 @@ static LOOK: Mutex<Look> = Mutex::new(Look { frame: 0, at: None, figures: None, 
 fn look() -> (Option<Figures>, u64, u64) {
     let mut l = LOOK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     refresh_look(&mut l);
-    (l.figures, l.heaps, l.placed)
+    let (figures, heaps, placed) = (l.figures, l.heaps, l.placed);
+    drop(l);
+    // Keep the title's streaming category budgets following the card's active
+    // budget (`f.budget`, not `f.system`; ported from `Kosko4578/yotikz` `61a81b14`,
+    // GPL-3.0-or-later). Called after dropping `LOOK` to avoid any lock nesting.
+    if let Some(f) = figures {
+        let spare = crate::texheap::bytes().map_or(0, |[h, taken]| h.saturating_sub(taken));
+        crate::pager::follow_card(f.budget, f.used, f.target(), spare);
+    }
+    (figures, heaps, placed)
 }
 
 fn refresh_look(l: &mut Look) {
