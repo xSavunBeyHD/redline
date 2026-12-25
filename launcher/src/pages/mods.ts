@@ -1,5 +1,6 @@
 import { setNotice } from '../feedback'
 import { renderMods, type ModChange, type ModList } from '../mods'
+import { type TrueKeysStatus } from '../rdna-mods'
 import { saveConfig } from '../persistence'
 import { el, isBusyProcess } from '../render'
 import { state } from '../state'
@@ -16,9 +17,13 @@ async function refreshMods(): Promise<void> {
   const root = state.config.paths.larpExe
   const extra = state.config.paths.modsDir
   try {
-    const next = await invoke<ModList>('list_mods', { config: state.config })
+    const [next, truekeys] = await Promise.all([
+      invoke<ModList>('list_mods', { config: state.config }),
+      invoke<TrueKeysStatus>('truekeys_status', { config: state.config }).catch(() => undefined),
+    ])
     if (id !== state.modsRequest || root !== state.config.paths.larpExe || extra !== state.config.paths.modsDir) return
     state.mods = next
+    state.truekeys = truekeys
     if (state.tab === 'Mods') views.renderPane()
   } catch (error) {
     if (id === state.modsRequest && state.tab === 'Mods') setNotice(error, true)
@@ -74,7 +79,7 @@ async function chooseModFolder(clear: boolean): Promise<void> {
 }
 
 function renderModsPage(): string {
-  return renderMods(state.mods, state.config.paths.modsDir, state.config.launch.disableNativeMods, modsLocked())
+  return renderMods(state.mods, state.config.paths.modsDir, state.config.launch.disableNativeMods, modsLocked(), state.truekeys)
 }
 
 function wireModKeys(): void {
@@ -108,6 +113,18 @@ async function runModAction(name: string, triggerBtn?: HTMLButtonElement): Promi
     case 'mods-clear':
     case 'mods-browse':
       await changeMods(() => chooseModFolder(name === 'mods-clear'))
+      break
+    case 'truekeys-install':
+      await changeMods(async () => {
+        const msg = await invoke<string>('install_truekeys', { config: state.config })
+        setNotice(msg)
+      })
+      break
+    case 'truekeys-uninstall':
+      await changeMods(async () => {
+        const msg = await invoke<string>('uninstall_truekeys', { config: state.config })
+        setNotice(msg)
+      })
       break
   }
 }

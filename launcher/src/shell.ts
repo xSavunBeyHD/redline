@@ -798,6 +798,8 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
     case 'mods-open':
     case 'mods-clear':
     case 'mods-browse':
+    case 'truekeys-install':
+    case 'truekeys-uninstall':
       await runModAction(name, triggerBtn)
       break
     case 'dismiss-shader-result':

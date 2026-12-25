@@ -108,6 +108,7 @@ class LauncherState {
   shaderStats = new ShaderStats()
   shaderResult: { interrupted: boolean; notice?: LauncherState['notice'] } | undefined
   mods: ModList | undefined
+  truekeys: import('./rdna-mods').TrueKeysStatus | undefined
   modsBusy = false
   modsRequest = 0
   setupChecks: SetupCheck[] = []

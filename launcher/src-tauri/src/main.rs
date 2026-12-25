@@ -21,6 +21,7 @@ mod runtimes;
 mod save_import;
 mod settings;
 mod shortcut;
+mod truekeys;
 mod updater;
 mod window_state;
 
@@ -989,6 +990,47 @@ fn list_mods(config: Config) -> mods::ModList {
     mods::list(&config)
 }
 
+#[tauri::command]
+fn truekeys_status(state: State<'_, Launcher>, config: Config) -> truekeys::Status {
+    truekeys::status(&runtime_root(&state, &config), &config.paths.game_dir)
+}
+
+#[tauri::command]
+async fn install_truekeys(state: State<'_, Launcher>, config: Config) -> Reply<String> {
+    let state = state.inner().clone();
+    async_runtime::spawn_blocking(move || {
+        let (_operation, _settings) =
+            begin_operation(&state, "Another launcher operation is in progress")?;
+        if state.runner.busy() {
+            return Err("Stop the game before installing TrueKeys.".into());
+        }
+        reply(truekeys::install(
+            &runtime_root(&state, &config),
+            &config.paths.game_dir,
+        ))
+    })
+    .await
+    .map_err(|e| format!("TrueKeys install task failed: {e}"))?
+}
+
+#[tauri::command]
+async fn uninstall_truekeys(state: State<'_, Launcher>, config: Config) -> Reply<String> {
+    let state = state.inner().clone();
+    async_runtime::spawn_blocking(move || {
+        let (_operation, _settings) =
+            begin_operation(&state, "Another launcher operation is in progress")?;
+        if state.runner.busy() {
+            return Err("Stop the game before uninstalling TrueKeys.".into());
+        }
+        reply(truekeys::uninstall(
+            &runtime_root(&state, &config),
+            &config.paths.game_dir,
+        ))
+    })
+    .await
+    .map_err(|e| format!("TrueKeys uninstall task failed: {e}"))?
+}
+
 // Serialize changes with Play, shader preparation, save imports and updates.
 fn change_mod<T>(state: &Launcher, change: impl FnOnce() -> Result<T>) -> Reply<T> {
     let (_operation, _settings) =
@@ -1291,6 +1333,9 @@ fn main() {
             open_logs,
             open_cache,
             list_mods,
+            truekeys_status,
+            install_truekeys,
+            uninstall_truekeys,
             check_mods_dir,
             toggle_mod,
             open_mods_folder,

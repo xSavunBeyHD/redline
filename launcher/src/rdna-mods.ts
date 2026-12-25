@@ -29,6 +29,46 @@ export function renderScriptHooks(hooks: ScriptHookEntry[] | undefined, busy: bo
   </section>`
 }
 
+export interface TrueKeysStatus {
+  version: string
+  page: string
+  gameDirReady: boolean
+  cached: boolean
+  installed: boolean
+  hostPadKept: boolean
+  cacheDir: string
+}
+
+/** Optional TrueKeys (native keyboard & mouse) section on the Mods page. */
+export function renderTrueKeys(status: TrueKeysStatus | undefined, busy: boolean): string {
+  const version = status?.version ?? '0.4.4'
+  const installed = status?.installed ?? false
+  const gameReady = status?.gameDirReady ?? false
+  const disabled = busy || !gameReady
+  const stateLabel = installed
+    ? status?.hostPadKept
+      ? t('Installed · host_pad = keep')
+      : t('Installed')
+    : !gameReady
+      ? t('Set your game folder in Settings first.')
+      : status?.cached
+        ? t('Ready to install (cached)')
+        : t('Not installed (downloaded on demand)')
+  return `<section class="mod-group truekeys-card">
+    <div class="mod-folder">
+      <div><strong>${tx('TrueKeys (Native Keyboard & Mouse)')}</strong>
+        <p>${tx('Optional v{0} (GPL-3.0). Downloaded from GitHub and verified via SHA-256 — never bundled. Sets host_pad = keep and auto-enables LARP_MOUSE_RAW_THREAD=0.', version)}</p>
+        <small>${esc(stateLabel)}</small></div>
+      <div class="mod-buttons">
+        ${installed
+          ? `<button type="button" class="btn ghost" id="truekeys-uninstall" data-action="truekeys-uninstall"${disabled ? ' disabled' : ''}>${icons.trash}<span>${tx('Uninstall')}</span></button>`
+          : ''}
+        <button type="button" class="btn${installed ? '' : ' primary'}" id="truekeys-install" data-action="truekeys-install"${disabled ? ' disabled' : ''}>${icons.upload}<span>${tx(installed ? 'Reinstall' : 'Install TrueKeys')}</span></button>
+      </div>
+    </div>
+  </section>`
+}
+
 /** Remove buttons beside the mod files the page lists. */
 export function renderModRemove(path: string, name: string, busy: boolean): string {
   return `<button type="button" class="btn sm ghost mod-remove" data-mod-remove="${esc(path)}"

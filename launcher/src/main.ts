@@ -143,7 +143,7 @@ function wireEvents(): void {
     try {
       const rdnaButton = button.dataset.envPresetKey || button.dataset.envRemove || button.dataset.hookRemove ||
         button.dataset.modRemove || button.dataset.openFolder || ['hardware-preset', 'graphics-override',
-        'graphics-relock', 'add-custom-env', 'add-script-hook', 'mods-add', 'zip-logs', 'toggle-diagnostic', 'nr-extract', 'neural-reset'].includes(button.dataset.action ?? '')
+        'graphics-relock', 'add-custom-env', 'add-script-hook', 'mods-add', 'truekeys-install', 'truekeys-uninstall', 'zip-logs', 'toggle-diagnostic', 'nr-extract', 'neural-reset'].includes(button.dataset.action ?? '')
       if (rdnaButton) await handleRdnaClick(button, changeMods)
       else if (button.dataset.rowReset !== undefined) document.querySelector<HTMLButtonElement>('.focused .revert-btn, .focused [data-clear-path]')?.click()
       else if (button.dataset.sub) selectSub(button.dataset.sub)

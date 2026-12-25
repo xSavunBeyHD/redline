@@ -1,7 +1,7 @@
 import { icons } from './controls'
 import { t } from './i18n'
 import { esc, renderSwitch } from './ui'
-import { renderModRemove, renderScriptHooks } from './rdna-mods'
+import { renderModRemove, renderScriptHooks, renderTrueKeys, type TrueKeysStatus } from './rdna-mods'
 import type { ScriptHookEntry } from './types'
 
 type ModFile = { name: string; enabled: boolean; conflict: boolean }
@@ -26,7 +26,13 @@ export type ModChange =
   | { kind: 'file'; path: string }
   | { kind: 'plugin' | 'script'; name: string }
 
-export function renderMods(list: ModList | undefined, extra: string, nativeOff: boolean, busy: boolean) {
+export function renderMods(
+  list: ModList | undefined,
+  extra: string,
+  nativeOff: boolean,
+  busy: boolean,
+  truekeys?: TrueKeysStatus,
+) {
   const refresh = `<button type="button" class="btn" id="mods-refresh" data-action="mods-refresh">${icons.refresh}${esc(t('Refresh'))}</button>`
   if (!list) return refresh
   const openButton = (kind: string, label: string, style = '') =>
@@ -86,6 +92,7 @@ export function renderMods(list: ModList | undefined, extra: string, nativeOff: 
     <section class="mod-group${disabled ? ' is-off' : ''}">
       ${list.folders.length ? native : `<p class="mod-note">${esc(t('Check the game folder and Redline core in Settings → Launcher → Folders.'))}</p>`}
     </section>
+    ${renderTrueKeys(truekeys, busy)}
     ${renderScriptHooks(list.scriptHooks, busy)}
     ${visePanel}
     <div class="mod-folder extra-folder">
