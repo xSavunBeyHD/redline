@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.1 — optional TrueKeys v0.4.4 one-click install/uninstall in launcher
+
+Launcher-only update on top of `v0.3.0` (zero core or shader rebuild required; `redline.exe`, `DxcCache`, and `crates/larp-shader` untouched).
+
+- **TrueKeys v0.4.4 launcher integration (`820030b`, #7)**: adds SHA-256 verified on-demand download, one-click install/reinstall, and uninstall directly from the **Mods** tab (`launcher/src-tauri/src/truekeys.rs`). Never bundled in release archives; sets `host_pad = keep` in `truekeys.ini` so physical controllers stay active and pairs with `apply_truekeys_compat` (`LARP_MOUSE_RAW_THREAD=0`).
+
 ## 0.3.0 — high-res frame pacing, DirectStorage buffer reuse, submit-ahead linger/coalescing, 8 GB default heaps, precompile poison guard
 
 Zero shader rebuild required (`DxcCache` and `crates/larp-shader` untouched).
