@@ -479,8 +479,10 @@ impl HostHeap {
         // `STAGED` region holds its own resources in `super::stage::Staged`
         // and never touches `HostHeap::kept`.
         let kept_len = if sampler { count } else { dynamic_base + SINGLES };
-        // The dynamic slots that are never handed out.
-        let fixed = if cfg!(feature = "diagnostics") && larp_shader::emit::loop_report() { 2 } else { 1 };
+        // The dynamic slots that are never handed out: the heap view's (+0),
+        // the loop report's (+1), the mesh report's (+2), and the constant
+        // windows (+3..+3+WINDOWS).
+        let fixed = 3 + larp_shader::emit::WINDOWS;
         let h = HostHeap {
             heap,
             cpu,
@@ -1258,6 +1260,7 @@ impl HostHeap {
         *tried = true;
         let len = len.min(larp_shader::emit::CONSTANTS_REACH);
         self.raw_at(self.dynamic_base, &buffer, 0, len);
+        self.windows(&buffer, len);
         tracing::debug!(
             "heap view: a raw view of {from:#x}+{len:#x} of the title's graphics heap fed in the card's memory at \
              view heap slot {}; tables' constants there are read through it by offset",
@@ -1266,6 +1269,56 @@ impl HostHeap {
         range[0].store(from, Release);
         range[1].store(from + len, Release);
         within(from, from + len)
+    }
+
+    /// The constant windows (`larp_shader::emit::WINDOWS`) over the `len`
+    /// bytes of `buffer` the heap view shows, made with it: constant buffer
+    /// views of 64 KiB, one each 32 KiB, as many as there are slots for.
+    /// Their last is cut at the buffer's end.
+    fn windows(&self, buffer: &ID3D12Resource, len: u64) {
+        use larp_shader::emit::{WINDOW_BYTES, WINDOW_STEP, WINDOWS, windows_slot};
+        let n = len.div_ceil(u64::from(WINDOW_STEP)).min(u64::from(WINDOWS)) as u32;
+        for k in 0..n {
+            let from = u64::from(k) * u64::from(WINDOW_STEP);
+            let size = (len - from).min(u64::from(WINDOW_BYTES)) & !255;
+            self.constants_at(windows_slot() + k, buffer, from, size);
+        }
+        tracing::debug!(n, "constant windows: made over the title's graphics heap in the card's memory");
+    }
+
+    /// Makes slot `index` (a dynamic one) a constant buffer view of `len`
+    /// bytes (a multiple of 256, of which it shows 64 KiB at most) of
+    /// `buffer` from byte `offset` (on 256 bytes).
+    pub(crate) fn constants_at(&self, index: u32, buffer: &ID3D12Resource, offset: u64, len: u64) {
+        let Some(host) = host() else { return };
+        let desc = D3D12_CONSTANT_BUFFER_VIEW_DESC {
+            // SAFETY: a live buffer.
+            BufferLocation: unsafe { buffer.GetGPUVirtualAddress() } + offset,
+            SizeInBytes: len.min(u64::from(larp_shader::emit::WINDOW_BYTES)) as u32,
+        };
+        // SAFETY: a slot of our heap and a description of live memory.
+        unsafe { host.device.CreateConstantBufferView(Some(&desc), self.cpu(index)) };
+        self.set_shift(index, 0);
+        self.keep_shown(index, buffer);
+    }
+
+    /// Makes slot `index` (a dynamic one) a constant buffer view of zeros:
+    /// what a program that reads its constants so reads for no view. False
+    /// if there is no buffer of zeros.
+    pub(crate) fn zero_constants_at(&self, index: u32) -> bool {
+        let (Some(host), Some(zeros)) = (host(), crate::shadow::zeros()) else {
+            return false;
+        };
+        let desc = D3D12_CONSTANT_BUFFER_VIEW_DESC {
+            BufferLocation: zeros,
+            SizeInBytes: larp_shader::emit::WINDOW_BYTES,
+        };
+        // SAFETY: a slot of our heap and a description of memory that lives
+        // as long as the process.
+        unsafe { host.device.CreateConstantBufferView(Some(&desc), self.cpu(index)) };
+        self.set_shift(index, 0);
+        self.keep(index, None);
+        true
     }
 
     /// The null slot that ends the title's slots in a view heap, what a
@@ -2654,6 +2707,17 @@ pub(super) fn write_shift<B>(shifts: Option<&Shifts<B>>, index: u32, shift: u32)
     // dword, written with the slot's descriptor, which they read at the
     // same time likewise).
     unsafe { shifts.card.add(index as usize).write_volatile(shift) };
+}
+
+/// Puts `value` in the layer's dword `n` of `shifts` (`larp_shader::emit::LAYER_VALUES + n`).
+/// Writes directly to the mapped GPU table as a full 32-bit word (e.g. `f32::to_bits`).
+pub(super) fn write_value<B>(shifts: Option<&Shifts<B>>, n: u32, value: u32) {
+    let Some(shifts) = shifts else { return };
+    let idx = larp_shader::emit::LAYER_VALUES.saturating_add(n);
+    if idx < larp_shader::emit::SLOT_STRIDES_COUNT {
+        // SAFETY: inside the mapped `SLOT_STRIDES_COUNT` dword buffer.
+        unsafe { shifts.card.add(idx as usize).write_volatile(value) };
+    }
 }
 
 /// The report's line (diagnostics builds).

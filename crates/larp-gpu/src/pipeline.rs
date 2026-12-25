@@ -221,8 +221,8 @@ impl Translated {
         KEPT[3].fetch_add(len, std::sync::atomic::Ordering::Relaxed);
     }
     /// Returns the shared binding plan computed once for this translation.
-    pub(crate) fn plan(&self) -> Arc<host::Plan> {
-        Arc::clone(self.plan.get_or_init(|| Arc::new(host::Plan::of(self))))
+    pub(crate) fn plan(&self, hash: &str) -> Arc<host::Plan> {
+        Arc::clone(self.plan.get_or_init(|| Arc::new(host::Plan::of(self, hash))))
     }
 }
 

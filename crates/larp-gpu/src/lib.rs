@@ -60,6 +60,8 @@ pub mod tableslots;
 pub mod bvh;
 pub mod dlss;
 pub mod dlssfg;
+pub mod grain;
+pub mod haze;
 pub mod framewarp;
 pub mod rr;
 pub mod rayregen;

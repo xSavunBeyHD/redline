@@ -488,6 +488,8 @@ pub(crate) struct State {
     /// Single dynamic slots the list took and has not used yet, and the
     /// title heap they are of.
     singles: SingleSlots,
+    /// Pairs of dynamic slots side by side, by their first ([`State::pair`]).
+    pairs: (usize, Vec<u32>),
     /// The raw view of each scratch chunk that holds lists, by the title
     /// heap and the chunk's buffer: its dynamic slot; under chunk 0, the
     /// slot that reads zeros for null constant views
@@ -1023,6 +1025,7 @@ impl State {
         }
         crate::host::Reuse::reuse(&mut self.persistent);
         self.singles = SingleSlots::default();
+        self.pairs.1.clear();
         self.list_views.clear();
         self.byte_views.clear();
         self.own_cache_list = 0;
@@ -1716,6 +1719,14 @@ fn piece_constants(list: &HostList, address: u64, size: u32) -> Option<Constants
 
 /// Where a draw reads the constants of a table's constant view
 /// ([`table_constants`]).
+/// Whether a list's word names constants that lie under one of the constant
+/// windows (`larp_shader::emit::WINDOWS`): in the heap view, below the
+/// windows' end.
+fn under_window(word: u32) -> bool {
+    use larp_shader::emit::{CONSTANTS_IN_HEAP, WINDOW_STEP, WINDOWS};
+    word & CONSTANTS_IN_HEAP != 0 && (word & 0x0fff_ffff) / (WINDOW_STEP / 16) < WINDOWS
+}
+
 enum Constants {
     /// In the heap view (`HostHeap::heap_view`), at this offset in units of
     /// 16 bytes: the card reads the fed heap's bytes where they are.
@@ -2805,6 +2816,7 @@ impl State {
             built_pool,
             lent,
             singles,
+            pairs,
             list_views,
             byte_views,
             own_cache_list,
@@ -2888,6 +2900,8 @@ impl State {
             built.reuse();
         }
         *singles = SingleSlots::default();
+        pairs.0 = 0;
+        pairs.1.reuse();
         list_views.reuse();
         byte_views.reuse();
         *own_cache_list = 0;
@@ -3934,6 +3948,9 @@ impl State {
             }
             // SAFETY: an open list and a live pipeline.
             unsafe { crate::pipeline::host::set_pipeline(l, &p.pso) };
+            if p.final_picture {
+                crate::sharpen::final_picture();
+            }
             self.host_pipeline = p.pso.as_raw() as usize;
             if self.noted_pipelines.insert(self.host_pipeline) {
                 list.used_pipeline(&p.name);
@@ -6180,6 +6197,7 @@ impl State {
                 && built.writes == writes
                 && built.counts.moved == now.moved
                 && table_plan.half_dwords.is_empty()
+                && table_plan.windows.iter().all(|&k| built.words.get(k as usize).is_some_and(|&w| under_window(w)))
                 && reach as usize <= built.words.len()
                 && (built.counts == now || built.lasts_mask & built.counts.dirty_mask(now) == 0)
                 && (built.owed == 0
@@ -6290,7 +6308,18 @@ impl State {
                     Some((k, entry_kind(*built.entries.get(entry)?)))
                 }));
             }
-            let fast_table = stood.is_some() && twins.is_empty() && viewed.is_empty() && reach as usize <= len;
+            let mut apart = Vec::new();
+            if stood.is_some() && !table_plan.windows.is_empty() {
+                apart.extend(
+                    table_plan
+                        .windows
+                        .iter()
+                        .copied()
+                        .filter(|&k| !built.words.get(k as usize).is_some_and(|&w| under_window(w))),
+                );
+            }
+            let fast_table =
+                stood.is_some() && twins.is_empty() && viewed.is_empty() && apart.is_empty() && reach as usize <= len;
             let own_start = if stood.is_some() && !fast_table {
                 let start = words.len();
                 words.extend_from_slice(&built.words);
@@ -6333,6 +6362,12 @@ impl State {
                 if table_plan.every_slot {
                     crate::tablefill::add(crate::tablefill::N::ByteViewsEvery, viewed.len() as u64);
                 }
+                for k in apart {
+                    let word = self.window_entry(list, host, heap_key, table + u64::from(k) * 32)?;
+                    if let Some(w) = words.get_mut(start + k as usize) {
+                        *w = word;
+                    }
+                }
                 for &(k, kind) in viewed.iter() {
                     let word = self.view_entry(list, host, heap_key, table + u64::from(k) * 32, kind)?;
                     if let Some(w) = words.get_mut(start + k as usize) {
@@ -6344,6 +6379,7 @@ impl State {
                     && single_table_stage
                     && twins.is_empty()
                     && !viewed.is_empty()
+                    && table_plan.windows.is_empty()
                     && picks.is_empty()
                     && reach as usize <= len
                 {
@@ -7369,6 +7405,80 @@ impl State {
         crate::descriptor::host::drawstat::add(crate::descriptor::host::drawstat::LIST_SINGLES, u64::from(n));
         self.singles = SingleSlots { heap: heap_key, remaining: first + 1..first + n };
         Some(first)
+    }
+
+    /// Two single dynamic slots side by side, the first's number: taken
+    /// [`SINGLES_AT_ONCE`] at a time and held as [`State::single`]'s are.
+    fn pair(&mut self, heap_key: usize, host: &crate::descriptor::host::HostHeap) -> Option<u32> {
+        if self.pairs.0 != heap_key {
+            self.pairs = (heap_key, Vec::new());
+        }
+        if let Some(index) = self.pairs.1.pop() {
+            return Some(index);
+        }
+        let (first, n) = match host.dynamic(SINGLES_AT_ONCE & !1) {
+            Some(first) => (first, SINGLES_AT_ONCE & !1),
+            None => (host.dynamic(2)?, 2),
+        };
+        self.dynamic.push((heap_key, first, n));
+        #[cfg(feature = "diagnostics")]
+        crate::descriptor::host::drawstat::add(crate::descriptor::host::drawstat::LIST_SINGLES, u64::from(n));
+        self.pairs.1.extend((first + 2..first + n).step_by(2).rev());
+        Some(first)
+    }
+
+    /// A list's entry for the constant view whose record is at `handle`,
+    /// for a stage that reads it through a constant buffer
+    /// (`larp_shader::emit::WINDOWS`) and whose table's list does not name
+    /// it under a window: the first of two slots of the stage's own list, a
+    /// raw view of its constants and a constant buffer view of them.
+    fn window_entry(
+        &mut self,
+        list: &HostList,
+        host: &crate::descriptor::host::HostHeap,
+        heap_key: usize,
+        handle: u64,
+    ) -> Option<u32> {
+        crate::tablefill::add(crate::tablefill::N::WindowPairs, 1);
+        let constants = match crate::descriptor::view(handle) {
+            Some(View::Constant(address, size)) if address != 0 && size != 0 => {
+                table_constants(list, host, &mut self.memo, &mut self.fed_held, address, size)
+                    .map(|at| (at, address, size))
+            }
+            _ => None,
+        };
+        let (buffer, offset, size) = match constants {
+            Some((Constants::InHeap(units), ..)) if under_window(larp_shader::emit::CONSTANTS_IN_HEAP | units) => {
+                return Some(larp_shader::emit::CONSTANTS_IN_HEAP | units);
+            }
+            Some((Constants::InHeap(_), address, size)) => {
+                let (buffer, offset, _, to) = list.scratch_view(u64::from(size))?;
+                // SAFETY: `size` bytes of the list's scratch memory, alive until reset.
+                let into = unsafe { std::slice::from_raw_parts_mut(to, size as usize) };
+                if !crate::host::read_title(address as *const u8, into) {
+                    return None;
+                }
+                (buffer.to_owned(), offset, size)
+            }
+            Some((Constants::At(buffer, offset), _, size)) => (buffer, offset, size),
+            _ => {
+                if let Some(&index) = self.list_views.get(&(heap_key, 1)) {
+                    return Some(index);
+                }
+                let index = self.pair(heap_key, host)?;
+                host.null_raw_at(index);
+                if !host.zero_constants_at(index + 1) {
+                    return None;
+                }
+                self.list_views.insert((heap_key, 1), index);
+                return Some(index);
+            }
+        };
+        let index = self.pair(heap_key, host)?;
+        let len = u64::from(size).next_multiple_of(256);
+        host.raw_at(index, &buffer, offset, len);
+        host.constants_at(index + 1, &buffer, offset, len);
+        Some(index)
     }
 
     /// The first draws, at debug level: what they bind and read

@@ -124,6 +124,69 @@ pub fn strength() -> f32 {
     f32::from_bits(ASKED.load(Relaxed))
 }
 
+/// Layer value 0 in `shifts` (`larp_shader::emit::LAYER_VALUES + 0`):
+/// sharpening strength read by `shaders/replace/final_picture.hlsli`.
+const FINAL_STRENGTH_VALUE: u32 = 0;
+/// Frame of the last `final_picture` bind (0: never).
+static FINAL_FRAME: AtomicU64 = AtomicU64::new(0);
+/// Frame of the last upscaler dispatch that left RCAS sharpening to `final_picture`.
+static LEFT_TO_FINAL: AtomicU64 = AtomicU64::new(0);
+const FINAL_NEAR_FRAMES: u64 = 4;
+
+fn final_sharpen_enabled() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var("LARP_FINAL_SHARPEN").as_deref() != Ok("0"))
+}
+
+/// Whether `shader` is one of the two replacement final-picture pixel programs
+/// (`6318f669e4f17d65` with motion blur, `7c649c422f6208e4` without).
+pub(crate) fn draws_final_picture(shader: &crate::pipeline::Shader) -> bool {
+    matches!(shader.hash.as_str(), "6318f669e4f17d65" | "7c649c422f6208e4")
+        && shader.translated().is_some_and(|t| t.replaced)
+}
+
+/// Called when the final-picture replacement pipeline is bound.
+/// Writes the in-pass sharpening strength to `LAYER_VALUES + 0` ONLY when
+/// `Mode::Rcas` is selected (default) and `LARP_FINAL_SHARPEN != 0` and an
+/// upscaler (DLSS/FSR/XeSS) is active; otherwise writes `0.0` so Redline's
+/// dedicated CAS/NIS/Redline Clarity compute pass or FSR RCAS never
+/// double-sharpens.
+pub(crate) fn final_picture() {
+    let frame = crate::frame::current().max(1);
+    FINAL_FRAME.store(frame, Relaxed);
+    let active_upscaler = matches!(
+        crate::dlss::upscaler(),
+        crate::dlss::DLSS | crate::dlss::FSR | crate::dlss::XESS
+    );
+    let s = if final_sharpen_enabled() && mode() == Mode::Rcas && active_upscaler {
+        strength()
+    } else {
+        0.0
+    };
+    crate::descriptor::stage::layer_value(FINAL_STRENGTH_VALUE, s.to_bits());
+}
+
+/// Whether `Mode::Rcas` sharpening on `frame` is handled in-pass by
+/// `final_picture.hlsli` (preventing double-sharpening in FSR RCAS or
+/// DLSS/XeSS RCAS compute pass).
+fn left_to_final_picture(frame: u64) -> bool {
+    if !final_sharpen_enabled() || mode() != Mode::Rcas {
+        return false;
+    }
+    let last = FINAL_FRAME.load(Relaxed);
+    if last != 0 && frame.saturating_sub(last) <= FINAL_NEAR_FRAMES {
+        LEFT_TO_FINAL.store(frame, Relaxed);
+        return true;
+    }
+    false
+}
+
+/// The strength FSR's own RCAS is given in its dispatch: `0.0` while
+/// `final_picture.hlsli` handles RCAS sharpening in-pass.
+pub(crate) fn for_fsr() -> f32 {
+    if left_to_final_picture(crate::frame::current().max(1)) { 0.0 } else { strength() }
+}
+
 /// Selects the sharpening filter used on upscaled output (`0` = RCAS,
 /// `1` = CAS, `2` = NIS, `3` = Redline Clarity); taken at the next dispatch.
 pub fn ask_mode(mode: u32) {
@@ -750,7 +813,11 @@ fn usable(device: &ID3D12Device, format: DXGI_FORMAT, mode: Mode) -> bool {
 /// [`prepare_target`] with the strength and filter asked for now (DLSS and
 /// XeSS, which have no sharpening of their own).
 pub(crate) fn prepare_dlss_target(output: *mut c_void, hdr: bool) -> Option<(ID3D12Resource, f32, Mode)> {
-    prepare_target(output, hdr, strength(), mode())
+    let m = mode();
+    if m == Mode::Rcas && left_to_final_picture(crate::frame::current().max(1)) {
+        return None;
+    }
+    prepare_target(output, hdr, strength(), m)
 }
 
 /// Prepares our scratch UAV texture for the upscaler to write directly into

@@ -533,7 +533,11 @@ pub(crate) fn dispatch(ctx: &Context, ctx_flags: u32, desc: *const u8, title_lis
             let output = host[OUTPUT].map_or(std::ptr::null_mut(), |r| r.as_raw());
             let hdr = ctx_flags & HDR != 0;
             let mode = crate::sharpen::mode();
-            let strength = crate::sharpen::strength();
+            let strength = if mode == crate::sharpen::Mode::Rcas {
+                crate::sharpen::for_fsr()
+            } else {
+                crate::sharpen::strength()
+            };
             let (sharpness, nis) =
                 fsr_sharpening(mode, strength, || crate::sharpen::prepare_target(output, hdr, strength, mode));
             if let Some((src, _, _)) = &nis {
