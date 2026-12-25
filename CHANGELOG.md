@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.2 — XeSS 3X+ pacing feedback-lock fix, safe 8 GB stream budget default, TrueKeys button fix (#8)
+
+Zero shader rebuild required (`DxcCache` and `crates/larp-shader` untouched).
+
+- **XeSS `3X+` pacing feedback-lock fix (`crates/larp-gpu/src/xepacing.rs`)**: subtracts scheduler wait (`burst_block_qpc`) into a 5-sample median of unblocked render time and caps `ts_detour` deadline spacing against it so `3X+` FG recovers promptly instead of staying locked at ~22 FPS after a VRAM spike.
+- **Safe `<= 8.5 GiB` auto stream budget (`launcher/src-tauri/src/process/environment.rs`)**: applies `--stream-budget 2000` when `streamBudget` is left unset on 6–8 GB GPUs (explicit user overrides preserved).
+- **TrueKeys button routing fix (`launcher/src/main.ts`, #8)**: removes `truekeys-install` and `truekeys-uninstall` from `rdnaButton` interception so clicks properly invoke `runModAction`.
+
 ## 0.3.1 — optional TrueKeys v0.4.4 one-click install/uninstall in launcher
 
 Launcher-only update on top of `v0.3.0` (zero core or shader rebuild required; `redline.exe`, `DxcCache`, and `crates/larp-shader` untouched).
