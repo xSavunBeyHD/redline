@@ -133,16 +133,21 @@ const KINDS: usize = 7;
 /// The kinds whose heaps are in the card's own memory.
 const CARD_KINDS: [Kind; 4] = [Kind::Card, Kind::CardTilesFixed, Kind::CardGeometryTiles, Kind::CardRt];
 
-/// A heap's size on a card with under [`SMALL_CARD`] of its own memory. A
-/// heap goes back only when every piece of it is free, and the buffers a
-/// frame makes come and go a few megabytes at a time: smaller heaps let a
-/// heap empty sooner, and the spare kept empty is smaller.
+/// Default `Card`/`CardRt` heap sizes by physical VRAM tier:
+/// - `<= 8.5 GiB` (`TIGHT_CARD`, e.g. 6–8 GB cards): `16 MiB` / `4 MiB` so
+///   small heaps drain back to Windows sooner and keep RT/card slack low.
+/// - `8.5–12 GiB` (`< MID_CARD`, e.g. 10 GB cards): `32 MiB` / `8 MiB`.
+/// - `>= 12 GiB` or unknown (`0`): `128 MiB` (`HEAP`) / `32 MiB`.
 /// (`LARP_CARD_HEAP_MB` overrides `Card`; `LARP_RT_CARD_HEAP_MB` overrides `CardRt`.)
+const TIGHT_CARD_HEAP: u64 = 16 << 20;
 const SMALL_CARD_HEAP: u64 = 32 << 20;
 const SMALL_PC_HEAP: u64 = 64 << 20;
+const TIGHT_CARD: u64 = 8_704 << 20;
+const MID_CARD: u64 = 12 << 30;
 const SMALL_CARD: u64 = crate::cardmem::SHARE_UNDER;
 const RT_CARD_HEAP: u64 = 32 << 20;
 const RT_SMALL_CARD_HEAP: u64 = 8 << 20;
+const RT_TIGHT_CARD_HEAP: u64 = 4 << 20;
 
 fn parse_card_heap_mb(raw: Option<&str>, allowed: &[u64]) -> Option<u64> {
     let mb = raw?.trim().parse::<u64>().ok()?;
@@ -151,7 +156,13 @@ fn parse_card_heap_mb(raw: Option<&str>, allowed: &[u64]) -> Option<u64> {
 
 /// The `Card` heap size for a card of `dedicated` bytes (0: unknown).
 fn heap_size_for(dedicated: u64) -> u64 {
-    if dedicated != 0 && dedicated < SMALL_CARD { SMALL_CARD_HEAP } else { HEAP }
+    if dedicated == 0 || dedicated >= MID_CARD {
+        HEAP
+    } else if dedicated <= TIGHT_CARD {
+        TIGHT_CARD_HEAP
+    } else {
+        SMALL_CARD_HEAP
+    }
 }
 
 fn card_heap_size_for(dedicated: u64, override_mb: Option<u64>) -> u64 {
@@ -160,10 +171,12 @@ fn card_heap_size_for(dedicated: u64, override_mb: Option<u64>) -> u64 {
 
 /// The `CardRt` heap size for a card of `dedicated` bytes (0: unknown).
 fn rt_heap_size_for(dedicated: u64, override_mb: Option<u64>) -> u64 {
-    override_mb.unwrap_or(if dedicated != 0 && dedicated < SMALL_CARD {
-        RT_SMALL_CARD_HEAP
-    } else {
+    override_mb.unwrap_or(if dedicated == 0 || dedicated >= MID_CARD {
         RT_CARD_HEAP
+    } else if dedicated <= TIGHT_CARD {
+        RT_TIGHT_CARD_HEAP
+    } else {
+        RT_SMALL_CARD_HEAP
     })
 }
 
@@ -1368,8 +1381,8 @@ mod tests {
         assert_eq!(Kind::CardRt as usize, KINDS - 1);
         assert_eq!(heap_size_of(Kind::CardTilesFixed), FIXED_TILE_HEAP);
         assert_eq!(heap_size_of(Kind::Card), heap_size());
-        // (LarpCity PR #5691: HEAP on a large card, SMALL_CARD_HEAP under 10 GiB.)
-        assert!(heap_size() == HEAP || heap_size() == SMALL_CARD_HEAP);
+        // (LarpCity PR #5691: HEAP on a large card, SMALL_CARD_HEAP on 8.5–12 GiB, TIGHT_CARD_HEAP <= 8.5 GiB.)
+        assert!(heap_size() == HEAP || heap_size() == SMALL_CARD_HEAP || heap_size() == TIGHT_CARD_HEAP);
         // The fixed chunks (a structure's 64 KiB tile, the positions' pool's 1 MiB) fit,
         // several of the largest to a heap.
         assert!(FIXED_TILE_HEAP < HEAP && FIXED_TILE_HEAP.is_multiple_of(STEP));
@@ -1413,27 +1426,37 @@ mod tests {
 
     #[test]
     fn small_cards_get_smaller_buffer_heaps_and_isolated_rt_lane() {
-        assert_eq!(heap_size_for(6 << 30), 32 << 20);
-        assert_eq!(heap_size_for(8 << 30), 32 << 20);
+        assert_eq!(heap_size_for(6 << 30), 16 << 20);
+        assert_eq!(heap_size_for(8 << 30), 16 << 20);
+        assert_eq!(heap_size_for(8_704 << 20), 16 << 20);
+        assert_eq!(heap_size_for((8_704 << 20) + 1), 32 << 20);
+        assert_eq!(heap_size_for(10 << 30), 32 << 20);
         assert_eq!(heap_size_for(12 << 30), HEAP);
         assert_eq!(heap_size_for(0), HEAP);
+        assert_eq!(TIGHT_CARD_HEAP % STEP, 0);
         assert_eq!(SMALL_CARD_HEAP % STEP, 0);
         assert_eq!(card_heap_size_for(8 << 30, parse_card_heap_mb(Some("64"), &[16, 32, 64, 128])), 64 << 20);
-        assert_eq!(card_heap_size_for(8 << 30, parse_card_heap_mb(Some("99"), &[16, 32, 64, 128])), 32 << 20);
+        assert_eq!(card_heap_size_for(8 << 30, parse_card_heap_mb(Some("99"), &[16, 32, 64, 128])), 16 << 20);
 
-        assert_eq!(rt_heap_size_for(8 << 30, None), 8 << 20);
+        assert_eq!(rt_heap_size_for(6 << 30, None), 4 << 20);
+        assert_eq!(rt_heap_size_for(8 << 30, None), 4 << 20);
+        assert_eq!(rt_heap_size_for(8_704 << 20, None), 4 << 20);
+        assert_eq!(rt_heap_size_for((8_704 << 20) + 1, None), 8 << 20);
+        assert_eq!(rt_heap_size_for(10 << 30, None), 8 << 20);
         assert_eq!(rt_heap_size_for(12 << 30, None), 32 << 20);
         assert_eq!(rt_heap_size_for(0, None), 32 << 20);
         assert_eq!(rt_heap_size_for(8 << 30, parse_card_heap_mb(Some("16"), &[4, 8, 16, 32, 64])), 16 << 20);
-        assert_eq!(rt_heap_size_for(8 << 30, parse_card_heap_mb(Some("3"), &[4, 8, 16, 32, 64])), 8 << 20);
+        assert_eq!(rt_heap_size_for(8 << 30, parse_card_heap_mb(Some("3"), &[4, 8, 16, 32, 64])), 4 << 20);
 
         assert_eq!(rt_buffer_kind(Kind::Card, crate::hostmem::Pool::RayTracing), Kind::CardRt);
         assert_eq!(rt_buffer_kind(Kind::Card, crate::hostmem::Pool::Copies), Kind::Card);
         assert_eq!(rt_buffer_kind(Kind::Upload, crate::hostmem::Pool::RayTracing), Kind::Upload);
 
         // Large buffers fall back to committed (len > heap / 2).
+        assert_eq!(max_piece_for_size(Kind::CardRt, 4 << 20), 2 << 20);
         assert_eq!(max_piece_for_size(Kind::CardRt, 8 << 20), 4 << 20);
         assert_eq!(max_piece_for_size(Kind::CardRt, 16 << 20), 8 << 20);
+        assert_eq!(max_piece_for_size(Kind::Card, 16 << 20), 8 << 20);
         assert_eq!(max_piece_for_size(Kind::Card, 32 << 20), 16 << 20);
         assert_eq!(max_piece_for_size(Kind::Card, 128 << 20), MOST);
         assert_eq!(max_piece_for_size(Kind::Upload, 128 << 20), MOST);
