@@ -416,8 +416,16 @@ impl Pending {
                 tracing::info!(pipeline = %self.key, "pipeline: left out, its shader crashes AMD's compiler (LARP_AMD_GLASS_PREPASS=1 makes it)");
                 None
             }
-            None => HostPipeline::new(&self.shaders, self.graphics.as_deref(), false),
+            _ if poison::is_poisoned(&self.key) => {
+                tracing::warn!(pipeline = %self.key, "pipeline: skipped, previously crashed compiler (precompile-poisoned.txt; LARP_POISON_GUARD=0 disables)");
+                None
+            }
+            None => {
+                let _poison = poison::enter(&self.key);
+                HostPipeline::new(&self.shaders, self.graphics.as_deref(), false)
+            }
             Some(base) => {
+                let _poison = poison::enter(&self.key);
                 let made = HostPipeline::new(&self.shaders, base.graphics.as_deref(), true);
                 if let Some(p) = &made {
                     tracing::debug!(shaders = ?self.shaders, pixel_stage_added = p.quad_stage, "quad mask variant: made");
@@ -1961,6 +1969,166 @@ impl Drop for Traced<'_> {
     }
 }
 
+/// Automatic crash-poisoning guard (`precompile-poisoned.txt` + `precompile-inflight.log`):
+/// records each pipeline key right before invoking the host compiler (`HostPipeline::new`)
+/// and clears it on return. If the driver compiler crashes the process mid-compile, the
+/// unfinished key is automatically promoted into `precompile-poisoned.txt` on the next
+/// launch and skipped thereafter. Set `LARP_POISON_GUARD=0` to disable.
+mod poison {
+    use std::collections::{HashMap, HashSet};
+    use std::fs::{File, OpenOptions};
+    use std::io::Write;
+    use std::path::Path;
+    use std::sync::{Mutex, OnceLock};
+
+    pub(super) const POISONED_FILE: &str = "precompile-poisoned.txt";
+    pub(super) const INFLIGHT_FILE: &str = "precompile-inflight.log";
+
+    pub(super) fn parse_enabled(raw: Option<&str>) -> bool {
+        !matches!(
+            raw.map(str::trim).map(str::to_ascii_lowercase).as_deref(),
+            Some("0" | "off" | "false" | "no")
+        )
+    }
+
+    fn enabled() -> bool {
+        static ON: OnceLock<bool> = OnceLock::new();
+        *ON.get_or_init(|| {
+            let on = parse_enabled(std::env::var("LARP_POISON_GUARD").ok().as_deref());
+            if !on {
+                tracing::info!("pipeline poison guard disabled (LARP_POISON_GUARD=0)");
+            }
+            on
+        })
+    }
+
+    pub(super) struct PoisonState {
+        poisoned: HashSet<String>,
+        inflight: Mutex<Option<File>>,
+    }
+
+    impl PoisonState {
+        pub(super) fn open_in(dir: &Path) -> Self {
+            let poisoned_path = dir.join(POISONED_FILE);
+            let inflight_path = dir.join(INFLIGHT_FILE);
+
+            let mut poisoned = HashSet::new();
+            if let Ok(text) = std::fs::read_to_string(&poisoned_path) {
+                for line in text.lines() {
+                    let key = line.trim();
+                    if !key.is_empty() && !key.starts_with('#') {
+                        poisoned.insert(key.to_owned());
+                    }
+                }
+            }
+
+            // Any key still open in the previous run's inflight log did not return from
+            // `HostPipeline::new` (e.g. driver compiler crash); promote it to the blacklist.
+            let mut newly_poisoned = Vec::new();
+            if let Ok(text) = std::fs::read_to_string(&inflight_path) {
+                let mut counts: HashMap<&str, usize> = HashMap::new();
+                for line in text.lines() {
+                    if let Some(key) = line.strip_prefix("+ ") {
+                        let key = key.trim();
+                        if !key.is_empty() {
+                            *counts.entry(key).or_insert(0) += 1;
+                        }
+                    } else if let Some(key) = line.strip_prefix("- ") {
+                        let key = key.trim();
+                        if let Some(c) = counts.get_mut(key) {
+                            *c = c.saturating_sub(1);
+                        }
+                    }
+                }
+                let mut unfinished: Vec<&str> = counts
+                    .into_iter()
+                    .filter_map(|(k, c)| (c > 0).then_some(k))
+                    .collect();
+                unfinished.sort_unstable();
+                for key in unfinished {
+                    if poisoned.insert(key.to_owned()) {
+                        newly_poisoned.push(key.to_owned());
+                    }
+                }
+            }
+
+            if !newly_poisoned.is_empty() {
+                let _ = std::fs::create_dir_all(dir);
+                if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(&poisoned_path) {
+                    for key in &newly_poisoned {
+                        let _ = writeln!(f, "{key}");
+                    }
+                }
+                tracing::warn!(
+                    count = newly_poisoned.len(),
+                    keys = ?newly_poisoned,
+                    file = %poisoned_path.display(),
+                    "pipeline poison guard: quarantined unfinished pipeline(s) from prior crash"
+                );
+            } else if !poisoned.is_empty() {
+                tracing::info!(
+                    count = poisoned.len(),
+                    file = %poisoned_path.display(),
+                    "pipeline poison guard: loaded quarantined pipeline(s)"
+                );
+            }
+
+            let _ = std::fs::create_dir_all(dir);
+            let inflight = File::create(&inflight_path).ok();
+            Self { poisoned, inflight: Mutex::new(inflight) }
+        }
+
+        pub(super) fn is_poisoned(&self, key: &str) -> bool {
+            self.poisoned.contains(key)
+        }
+
+        pub(super) fn record(&self, prefix: &str, key: &str) {
+            let mut guard = self.inflight.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(file) = guard.as_mut() {
+                let _ = file.write_all(format!("{prefix} {key}\n").as_bytes());
+            }
+        }
+    }
+
+    fn state() -> Option<&'static PoisonState> {
+        static STATE: OnceLock<Option<PoisonState>> = OnceLock::new();
+        if !enabled() {
+            return None;
+        }
+        STATE
+            .get_or_init(|| super::super::blobs::dir().map(|dir| PoisonState::open_in(dir)))
+            .as_ref()
+    }
+
+    pub(super) fn is_poisoned(key: &str) -> bool {
+        state().is_some_and(|s| s.is_poisoned(key))
+    }
+
+    pub(super) struct Guard<'a>(Option<(&'a PoisonState, &'a str)>);
+
+    impl<'a> Guard<'a> {
+        pub(super) fn enter_with(state: &'a PoisonState, key: &'a str) -> Self {
+            state.record("+", key);
+            Self(Some((state, key)))
+        }
+    }
+
+    impl Drop for Guard<'_> {
+        fn drop(&mut self) {
+            if let Some((state, key)) = self.0 {
+                state.record("-", key);
+            }
+        }
+    }
+
+    pub(super) fn enter(key: &str) -> Guard<'_> {
+        match state() {
+            Some(s) => Guard::enter_with(s, key),
+            None => Guard(None),
+        }
+    }
+}
+
 /// Whether the program `hash` (a [`Shader`]'s, its first 16 hex digits) is the breakable-glass
 /// alpha prepass on an AMD card that leaves it out: `amdxc64` crashes compiling it on RX 9000
 /// (from larpcity/larp) and on RDNA 2 / RX 6000 (issues #41, #47), so it is left out there and
@@ -2657,6 +2825,66 @@ mod tests {
         let checks = PreloadChecks::new();
         assert!(!checks.allows(TIER_DRAWN, PRELOAD_DRAWN_FLOOR_BYTES, || None, || Some((100, 61))));
         assert!(!checks.allows(TIER_NO_DEPTH_SHADOW, PRELOAD_UNSEEN_FLOOR_BYTES, || None, || None));
+    }
+
+    #[test]
+    fn poison_guard_promotes_unfinished_keys_on_restart_and_honors_opt_out() {
+        assert!(poison::parse_enabled(None));
+        assert!(poison::parse_enabled(Some("1")));
+        assert!(poison::parse_enabled(Some("on")));
+        assert!(poison::parse_enabled(Some("true")));
+        assert!(!poison::parse_enabled(Some("0")));
+        assert!(!poison::parse_enabled(Some(" off ")));
+        assert!(!poison::parse_enabled(Some("FALSE")));
+        assert!(!poison::parse_enabled(Some("no")));
+
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("larp-poison-guard-test-{}-{stamp}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        // Seed an existing entry + comment in precompile-poisoned.txt.
+        std::fs::write(
+            dir.join(poison::POISONED_FILE),
+            "# previously quarantined\n\npreexisting_key\n",
+        )
+        .unwrap();
+
+        // Session 1: one clean compile, one simulated crash (guard leaked without Drop).
+        {
+            let s1 = poison::PoisonState::open_in(&dir);
+            assert!(s1.is_poisoned("preexisting_key"));
+            assert!(!s1.is_poisoned("clean_key"));
+            assert!(!s1.is_poisoned("crash_key"));
+            {
+                let _clean = poison::Guard::enter_with(&s1, "clean_key");
+            }
+            let crashed = poison::Guard::enter_with(&s1, "crash_key");
+            std::mem::forget(crashed);
+        }
+
+        // Session 2: crash_key is automatically promoted to precompile-poisoned.txt;
+        // clean_key is not poisoned, and preexisting_key remains poisoned without duplication.
+        {
+            let s2 = poison::PoisonState::open_in(&dir);
+            assert!(s2.is_poisoned("preexisting_key"));
+            assert!(s2.is_poisoned("crash_key"));
+            assert!(!s2.is_poisoned("clean_key"));
+        }
+
+        // Session 3: restarted cleanly after session 2 — poison list stays persisted.
+        {
+            let s3 = poison::PoisonState::open_in(&dir);
+            assert!(s3.is_poisoned("preexisting_key"));
+            assert!(s3.is_poisoned("crash_key"));
+            assert!(!s3.is_poisoned("clean_key"));
+        }
+
+        let persisted = std::fs::read_to_string(dir.join(poison::POISONED_FILE)).unwrap();
+        assert_eq!(persisted.lines().filter(|l| l.trim() == "crash_key").count(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
