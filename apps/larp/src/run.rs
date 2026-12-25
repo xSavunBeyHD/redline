@@ -174,7 +174,17 @@ pub fn run(
                 (true, PromptMode::Keys) => SelectedPrompts::Fixed(Style::KeyCaps),
                 (true, PromptMode::PlayStation) => SelectedPrompts::Fixed(Style::PlayStation),
                 (true, PromptMode::Xbox) => SelectedPrompts::Off,
-                (false, _) => SelectedPrompts::Auto,
+                // When LARP_MNK=0 (e.g. TrueKeys native KB/M mod), do not hook the
+                // `input_icons` movie unless a PlayStation controller is connected
+                // or LARP_PROMPTS is explicitly set, so TrueKeys' own
+                // `input_icons_truekeys.gfx` loads cleanly without collision.
+                (false, _) => {
+                    if larp_hle::modules::gameinput::playstation::connected() {
+                        SelectedPrompts::Fixed(Style::PlayStation)
+                    } else {
+                        SelectedPrompts::Off
+                    }
+                }
             },
         };
         if mnk::enabled() {

@@ -63,10 +63,16 @@ fn truekeys_requires_both_loaders_and_the_ini() {
             expected
         );
         let change = child.get_envs().find(|(key, _)| *key == RAW_MOUSE_THREAD);
+        let mnk = child.get_envs().find(|(key, _)| *key == MNK_ENV);
+        let prompts = child.get_envs().find(|(key, _)| *key == PROMPTS_ENV);
         if expected {
             assert_eq!(change.unwrap().1, Some("0".as_ref()));
+            assert_eq!(mnk.unwrap().1, Some("0".as_ref()));
+            assert_eq!(prompts.unwrap().1, Some("off".as_ref()));
         } else {
             assert!(change.is_none());
+            assert!(mnk.is_none());
+            assert!(prompts.is_none());
         }
     };
     check(Path::new(""), false);

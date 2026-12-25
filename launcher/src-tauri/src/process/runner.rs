@@ -598,7 +598,7 @@ impl Runner {
             ctx.mouse_override().as_deref(),
         ) {
             output.note(
-                "TrueKeys files detected. Selected game-window mouse input for this launch (LARP_MOUSE_RAW_THREAD=0).",
+                "TrueKeys files detected. Enabled TrueKeys compatibility for this launch (LARP_MOUSE_RAW_THREAD=0, LARP_MNK=0, LARP_PROMPTS=off).",
             );
         }
         match kind {

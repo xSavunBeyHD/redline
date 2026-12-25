@@ -1,6 +1,8 @@
 use super::*;
 
 pub(super) const RAW_MOUSE_THREAD: &str = "LARP_MOUSE_RAW_THREAD";
+pub(super) const MNK_ENV: &str = "LARP_MNK";
+pub(super) const PROMPTS_ENV: &str = "LARP_PROMPTS";
 
 /// The ray tracing mode every launch passes as `LARP_RT`, whatever the stored
 /// `launch.rt` says (the config loader normalizes it to this too). PC Setup
@@ -50,6 +52,19 @@ pub(super) fn apply_truekeys_compat(
         return false;
     }
     child.env(RAW_MOUSE_THREAD, "0");
+    // Disable Redline's built-in MnK->gamepad mapper and input_icons movie hook
+    // so TrueKeys has exclusive ownership of native KB/M input and its own
+    // `input_icons_truekeys.gfx` (Issues #8/#9), unless the user explicitly set them.
+    let has_env = |cmd: &Command, name: &str| {
+        cmd.get_envs().any(|(k, _)| k.eq_ignore_ascii_case(name))
+            || std::env::var_os(name).is_some()
+    };
+    if !has_env(child, MNK_ENV) {
+        child.env(MNK_ENV, "0");
+    }
+    if !has_env(child, PROMPTS_ENV) {
+        child.env(PROMPTS_ENV, "off");
+    }
     true
 }
 
