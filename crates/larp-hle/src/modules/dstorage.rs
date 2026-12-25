@@ -23,7 +23,6 @@
 #![allow(non_snake_case)]
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
-use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::ffi::{CStr, c_char, c_void};
 use std::os::windows::fs::FileExt;
@@ -1364,13 +1363,13 @@ fn file_id(request: &Request) -> Option<&store::FileId> {
 
 /// A compressed request's source as the last stage takes it: read, and
 /// with zlib before BCPack (the console's order) inflated.
-fn unpacked_source(request: &Request, bc: u8) -> Result<Cow<'static, [u8]>, HRESULT> {
+fn unpacked_source(request: &Request, bc: u8) -> Result<SourceBytes, HRESULT> {
     let source = read_source(request).map_err(|hr| fail(request, hr, "reading the source"))?;
     if bc != 0 && request.options & ZLIB != 0 {
         let mut packed = vec![0; request.intermediate_size as usize];
         let n = inflate(&source, &mut packed).map_err(|hr| fail(request, hr, "zlib"))?;
         packed.truncate(n);
-        return Ok(Cow::Owned(packed));
+        return Ok(SourceBytes::Owned(packed));
     }
     Ok(source)
 }
@@ -1514,19 +1513,104 @@ fn load_bcpack_tables() -> Result<Tables, String> {
     Tables::builtin().map_err(|e| format!("the built-in BCPack tables: {e}"))
 }
 
+/// Maximum retained capacity of each worker thread's reusable compressed-source
+/// read buffer (4 MiB). Larger one-off reads use a temporary `Vec` that is
+/// freed as soon as the request completes.
+const READ_BUF_CAP: usize = 4 << 20;
+
+thread_local! {
+    /// Per-worker reusable read buffer kept across compressed file reads and
+    /// never zeroed again; bytes past the current request's length belong to
+    /// an earlier read and are never exposed through [`SourceBytes`].
+    static READ_BUF: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Compressed request source bytes: borrowed from title memory, backed by the
+/// worker thread's reusable read buffer (returned on drop), or an owned
+/// one-off `Vec`.
+enum SourceBytes {
+    Borrowed(&'static [u8]),
+    Pooled { buf: Vec<u8>, len: usize },
+    Owned(Vec<u8>),
+}
+
+impl SourceBytes {
+    /// Checks out a writable buffer of `size` bytes. Requests up to
+    /// [`READ_BUF_CAP`] reuse the worker's thread-local buffer without
+    /// re-zeroing previously grown bytes; larger requests allocate a temporary
+    /// `Vec`.
+    fn checkout_read(size: usize) -> Self {
+        if size == 0 {
+            return Self::Borrowed(&[]);
+        }
+        if size > READ_BUF_CAP {
+            return Self::Owned(vec![0; size]);
+        }
+        let mut buf = READ_BUF
+            .try_with(|slot| std::mem::take(&mut *slot.borrow_mut()))
+            .unwrap_or_default();
+        if buf.len() < size {
+            if buf.capacity() < size {
+                let target = size.next_power_of_two().min(READ_BUF_CAP);
+                buf.reserve_exact(target - buf.len());
+            }
+            buf.resize(size, 0);
+        }
+        Self::Pooled { buf, len: size }
+    }
+
+    fn as_mut_slice(&mut self) -> &mut [u8] {
+        match self {
+            Self::Borrowed(_) => &mut [],
+            Self::Pooled { buf, len } => &mut buf[..*len],
+            Self::Owned(v) => v.as_mut_slice(),
+        }
+    }
+}
+
+impl std::ops::Deref for SourceBytes {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        match self {
+            Self::Borrowed(bytes) => bytes,
+            Self::Pooled { buf, len } => &buf[..*len],
+            Self::Owned(bytes) => bytes,
+        }
+    }
+}
+
+impl Drop for SourceBytes {
+    fn drop(&mut self) {
+        if let Self::Pooled { buf, .. } = self {
+            let recycled = std::mem::take(buf);
+            let _ = READ_BUF.try_with(|slot| {
+                let mut slot = slot.borrow_mut();
+                if recycled.capacity() > slot.capacity() {
+                    *slot = recycled;
+                }
+            });
+        }
+    }
+}
+
 /// A compressed request's source: borrowed from memory, or read from the
-/// file.
-fn read_source(request: &Request) -> Result<Cow<'static, [u8]>, HRESULT> {
+/// file into the worker's reusable thread-local buffer.
+fn read_source(request: &Request) -> Result<SourceBytes, HRESULT> {
     let _zone = larp_tracy::zone!("dstorage: read the source");
     let size = request.source_size as usize;
     if request.options & MEMORY_SOURCE != 0 {
         // SAFETY: the title's source holds `size` bytes until completion.
         let bytes = unsafe { std::slice::from_raw_parts(request.source.cast(), size) };
-        return Ok(Cow::Borrowed(bytes));
+        return Ok(SourceBytes::Borrowed(bytes));
     }
-    let mut bytes = vec![0; size];
-    read_into(request, &mut bytes)?;
-    Ok(Cow::Owned(bytes))
+    if size == 0 {
+        read_into(request, &mut [])?;
+        return Ok(SourceBytes::Borrowed(&[]));
+    }
+    let mut source = SourceBytes::checkout_read(size);
+    read_into(request, source.as_mut_slice())?;
+    Ok(source)
 }
 
 /// Fills `out` (the source size) from the request's file or memory.
@@ -1813,6 +1897,57 @@ mod queue_tests {
         let now_fits = lanes.start().expect("lane 1 fits once staging freed");
         assert_eq!(now_fits.lane, 1);
         lanes.finish(&now_fits, Ok(()));
+    }
+
+    #[test]
+    fn source_bytes_reuses_thread_local_buffer_without_rezeroing_and_caps_oversized_reads() {
+        // Run on a dedicated thread so thread-local `READ_BUF` starts empty.
+        std::thread::spawn(|| {
+            assert!(SourceBytes::checkout_read(0).is_empty());
+
+            // 1. First pooled read grows the thread-local buffer and writes a pattern.
+            let first_ptr = {
+                let mut a = SourceBytes::checkout_read(4096);
+                a.as_mut_slice().fill(0xAB);
+                assert_eq!(a.len(), 4096);
+                assert!(a.iter().all(|&b| b == 0xAB));
+                a.as_ptr()
+            };
+
+            // 2. Smaller follow-up reuses the exact same allocation without re-zeroing
+            //    and exposes only the requested slice length.
+            {
+                let mut b = SourceBytes::checkout_read(1024);
+                assert_eq!(b.as_ptr(), first_ptr);
+                assert_eq!(b.len(), 1024);
+                // Prior contents are still present before the caller overwrites them
+                // (proving the buffer was not re-zeroed).
+                assert!(b.iter().all(|&byte| byte == 0xAB));
+                b.as_mut_slice().fill(0xCD);
+                assert!(b.iter().all(|&byte| byte == 0xCD));
+            }
+
+            // 3. Oversized read (> READ_BUF_CAP) uses a one-off Owned buffer and does
+            //    not replace the retained thread-local buffer.
+            {
+                let oversized = SourceBytes::checkout_read(READ_BUF_CAP + 64);
+                assert_eq!(oversized.len(), READ_BUF_CAP + 64);
+                assert!(matches!(oversized, SourceBytes::Owned(_)));
+            }
+            let cap_after = READ_BUF.with_borrow(|b| b.capacity());
+            assert_eq!(cap_after, 4096);
+
+            // 4. Growth up to READ_BUF_CAP stays capped at READ_BUF_CAP.
+            {
+                let c = SourceBytes::checkout_read(3 << 20);
+                assert_eq!(c.len(), 3 << 20);
+                assert!(matches!(c, SourceBytes::Pooled { .. }));
+            }
+            let cap_capped = READ_BUF.with_borrow(|b| b.capacity());
+            assert!(cap_capped >= (3 << 20) && cap_capped <= READ_BUF_CAP);
+        })
+        .join()
+        .unwrap();
     }
 
     #[test]
