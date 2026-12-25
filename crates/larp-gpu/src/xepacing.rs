@@ -67,6 +67,42 @@ type TimestampFn = unsafe extern "system" fn(*mut c_void, *mut i64, *mut c_void,
 static RENDER_TIME_NS: AtomicI64 = AtomicI64::new(0);
 static FED_FRAME_TIME_BITS: AtomicU64 = AtomicU64::new(0);
 
+/// Compute the effective frame period handed to the provider's deadline logic.
+///
+/// The provider's ring `median` is a wall-clock burst gap that includes the
+/// scheduler's own sleep (`burst_block_qpc`). After a VRAM spike, sleeping on
+/// that inflated `median` creates a positive feedback loop that locks 3X+ FG
+/// at ~20–23 FPS even after rendering drops back down. Capping the deadline
+/// period against the unblocked `render_ns` (when known) breaks the lock while
+/// keeping normal pacing when the frame is genuinely GPU-bound.
+fn effective_deadline_period_ns(ring_median_ns: i64, render_ns: i64) -> i64 {
+    const MIN_PERIOD_NS: i64 = 1_000_000;
+    if ring_median_ns <= 0 {
+        return 0;
+    }
+    if render_ns > 0 {
+        ring_median_ns.min(render_ns).max(MIN_PERIOD_NS)
+    } else {
+        ring_median_ns.max(MIN_PERIOD_NS)
+    }
+}
+
+/// Remove the previous burst's scheduler wait from a raw burst-to-burst gap so
+/// `RENDER_TIME_NS` tracks real unblocked rendering time and recovers promptly
+/// after a transient stall.
+fn unblocked_render_ns(raw_period_ns: i64, block_ns: i64) -> i64 {
+    if raw_period_ns <= 0 {
+        return 0;
+    }
+    if block_ns > 0 {
+        raw_period_ns.saturating_sub(block_ns).max(1_000_000)
+    } else {
+        raw_period_ns
+    }
+}
+
+const RENDER_SAMPLE_COUNT: usize = 5;
+
 struct State {
     base: usize,
     native_present: Option<PresentFn>,
@@ -79,6 +115,10 @@ struct State {
     samples: [i64; SAMPLE_COUNT],
     sample_count: i32,
     sample_pos: i32,
+    render_samples: [i64; RENDER_SAMPLE_COUNT],
+    render_sample_count: usize,
+    render_sample_pos: usize,
+    render_ns: i64,
     paced_frames: i64,
     paced_bursts: i64,
     logged_first_burst: bool,
@@ -122,6 +162,10 @@ impl State {
             samples: [0; SAMPLE_COUNT],
             sample_count: 0,
             sample_pos: 0,
+            render_samples: [0; RENDER_SAMPLE_COUNT],
+            render_sample_count: 0,
+            render_sample_pos: 0,
+            render_ns: 0,
             paced_frames: 0,
             paced_bursts: 0,
             logged_first_burst: false,
@@ -258,6 +302,30 @@ fn push_period(s: &mut State, ns: i64) {
     s.period_ns = sorted[count / 2];
 }
 
+fn push_render_sample(s: &mut State, ns: i64) {
+    if ns <= 0 || ns > MAX_PERIOD_NS {
+        return;
+    }
+    s.render_samples[s.render_sample_pos] = ns;
+    s.render_sample_pos = (s.render_sample_pos + 1) % RENDER_SAMPLE_COUNT;
+    if s.render_sample_count < RENDER_SAMPLE_COUNT {
+        s.render_sample_count += 1;
+    }
+    let count = s.render_sample_count;
+    let mut sorted = [0i64; RENDER_SAMPLE_COUNT];
+    sorted[..count].copy_from_slice(&s.render_samples[..count]);
+    for i in 1..count {
+        let key = sorted[i];
+        let mut j = i as isize - 1;
+        while j >= 0 && sorted[j as usize] > key {
+            sorted[(j + 1) as usize] = sorted[j as usize];
+            j -= 1;
+        }
+        sorted[(j + 1) as usize] = key;
+    }
+    s.render_ns = sorted[count / 2];
+}
+
 /// Burst bookkeeping, shared by both pacing paths: the gap between two burst
 /// starts is one real frame, and the median of recent ones divided by the
 /// multiplier is the interval they are both aiming at.
@@ -265,20 +333,25 @@ unsafe fn note_frame(s: &mut State, index: u64, count: u64, now_qpc: i64) {
     if index > 1 {
         return;
     }
+    let block_ns = ns_from_qpc(s.freq, s.burst_block_qpc);
     if s.last_burst_qpc != 0 {
         let period = ns_from_qpc(s.freq, now_qpc - s.last_burst_qpc);
         push_period(s, period);
-    }
-    if s.period_ns > 0 {
-        let block_ns = ns_from_qpc(s.freq, s.burst_block_qpc);
-        let render_ns = if s.period_ns > block_ns { s.period_ns - block_ns } else { 0 };
+        if period > 0 && period <= MAX_PERIOD_NS {
+            let unblocked = unblocked_render_ns(period, block_ns);
+            push_render_sample(s, unblocked);
+            RENDER_TIME_NS.store(s.render_ns, Relaxed);
+        }
+    } else if s.period_ns > 0 {
+        let render_ns = unblocked_render_ns(s.period_ns, block_ns);
         RENDER_TIME_NS.store(render_ns, Relaxed);
     }
     s.burst_block_qpc = 0;
     s.last_burst_qpc = now_qpc;
     s.paced_bursts += 1;
-    if s.period_ns > 0 && s.freq > 0 {
-        s.interval_qpc = qpc_from_ns(s.freq, s.period_ns / (count as i64 + 1));
+    let target_period_ns = effective_deadline_period_ns(s.period_ns, s.render_ns);
+    if target_period_ns > 0 && s.freq > 0 {
+        s.interval_qpc = qpc_from_ns(s.freq, target_period_ns / (count as i64 + 1));
     }
 }
 
@@ -522,7 +595,8 @@ unsafe extern "system" fn ts_detour(
     }
 
     let median = unsafe { read_unaligned((timing as *const u8).add(8).cast::<i64>()) };
-    let unit = median / i64::from(count_plus1);
+    let effective_median = effective_deadline_period_ns(median, RENDER_TIME_NS.load(Relaxed));
+    let unit = effective_median / i64::from(count_plus1);
     if unit <= 0 {
         return result;
     }
@@ -916,6 +990,42 @@ mod tests {
     #[test]
     fn frames_past_the_last_slot_go_out_at_once() {
         assert_eq!(slot_target(0, 1000, 3, 5, 6000), 6000);
+    }
+
+    #[test]
+    fn deadline_period_breaks_scheduler_feedback_loop_after_spike() {
+        // Real render drops to 14.8 ms while ring median is still inflated to 44.5 ms
+        // by 29.0 ms of scheduler sleep from prior bursts.
+        assert_eq!(unblocked_render_ns(44_500_000, 29_000_000), 15_500_000);
+        assert_eq!(effective_deadline_period_ns(44_500_000, 14_800_000), 14_800_000);
+        // When genuinely GPU-bound (render >= ring median), keep the measured median.
+        assert_eq!(effective_deadline_period_ns(30_000_000, 32_000_000), 30_000_000);
+        // Unknown render estimate keeps the ring median with a 1 ms floor.
+        assert_eq!(effective_deadline_period_ns(33_000_000, 0), 33_000_000);
+        assert_eq!(effective_deadline_period_ns(200_000, 0), 1_000_000);
+        assert_eq!(effective_deadline_period_ns(0, 14_800_000), 0);
+
+        // Simulate a 3X VRAM spike followed by quick recovery through note_frame.
+        let mut s = State::new();
+        let freq = 10_000_000i64;
+        s.freq = freq;
+        let q = |ms: i64| qpc_from_ns(freq, ms * 1_000_000);
+        // First burst at t=100 ms (non-zero QPC).
+        let t0 = q(100);
+        unsafe { note_frame(&mut s, 1, 2, t0) };
+        // Spike burst: 52 ms elapsed, 0 ms sleep.
+        unsafe { note_frame(&mut s, 1, 2, t0 + q(52)) };
+        assert_eq!(s.render_ns, 52_000_000);
+        // Recovery bursts: 44 ms wall gap includes 29 ms scheduler sleep -> real render 15 ms.
+        let mut now = t0 + q(52);
+        for _ in 0..4 {
+            s.burst_block_qpc = q(29);
+            now += q(44);
+            unsafe { note_frame(&mut s, 1, 2, now) };
+        }
+        assert_eq!(s.render_ns, 15_000_000);
+        assert_eq!(effective_deadline_period_ns(s.period_ns, s.render_ns), 15_000_000);
+        assert_eq!(s.interval_qpc, q(5)); // 15 ms / 3X = 5 ms target step
     }
 }
 
