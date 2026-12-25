@@ -364,6 +364,44 @@ impl Ahead {
         self.lists
     }
 
+    /// Whether `other` can be merged into `self` as one host submission:
+    /// same title queue, same host queue, and no cut/memory-value wait tail
+    /// on either submission.
+    pub(crate) fn can_coalesce(&self, other: &Ahead) -> bool {
+        self.queue == other.queue
+            && self.to == other.to
+            && self.tail.is_empty()
+            && other.tail.is_empty()
+    }
+
+    /// Appends `other`'s detached head lists into `self` so both run in one
+    /// host `execute_late` submission in strict FIFO order.
+    pub(crate) fn coalesce(&mut self, other: Ahead) {
+        debug_assert!(self.can_coalesce(&other));
+        self.lists += other.lists;
+        for (taken_b, order_b) in other.head {
+            if let Some((taken_a, order_a)) = self.head.last_mut() {
+                merge_head_pair(taken_a, order_a, taken_b, order_b);
+            } else {
+                self.head.push((taken_b, order_b));
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_stub(queue: usize, to: usize, lists: usize, has_tail: bool) -> Ahead {
+        let tail = if has_tail { vec![(Vec::new(), Vec::new(), Vec::new())] } else { Vec::new() };
+        Ahead { queue, to, head: Vec::new(), tail, lists }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn make_test_queue() -> This {
+        let desc = QueueDesc { kind: 0, priority: 0, flags: 0, nodes: 0 };
+        let mut q: This = std::ptr::null();
+        assert_eq!(create(std::ptr::null(), &raw const desc, &QUEUE_IIDS[0], &mut q), S_OK);
+        q
+    }
+
     pub(crate) fn run(self) {
         let this = self.queue as This;
         let Some(host) = crate::host::host() else {
@@ -395,6 +433,19 @@ impl Ahead {
         }
         release_held(false, Releaser::Queue);
     }
+}
+
+/// Concatenates two `(taken, order)` detached-list batches, shifting `src_order`
+/// indices by `dst_taken.len()`.
+fn merge_head_pair<T>(
+    dst_taken: &mut Vec<T>,
+    dst_order: &mut Vec<usize>,
+    src_taken: Vec<T>,
+    src_order: Vec<usize>,
+) {
+    let base = dst_taken.len();
+    dst_taken.extend(src_taken);
+    dst_order.extend(src_order.into_iter().map(|i| i + base));
 }
 
 /// Adds `what()` to what the queue holds, if it holds anything (it waits
@@ -898,13 +949,15 @@ extern "system" fn signal(this: This, fence: This, value: u64) -> HRESULT {
     let _timed = crate::framewaits::call(crate::framewaits::Call::Signal);
     crate::framewaits::signalled(fence as usize, value);
     if !this.is_null() && crate::submitahead::busy() {
-        let (queue, fence) = (this as usize, crate::fence::FenceRef::retain(fence));
-        crate::submitahead::push_call(move || {
-            let _ = signal_now(queue as This, fence.as_this(), value);
-        });
+        let fence = crate::fence::FenceRef::retain(fence);
+        crate::submitahead::push_signal(this as usize, fence, value);
         return S_OK;
     }
     signal_now(this, fence, value)
+}
+
+pub(crate) fn run_queued_signal(queue: usize, fence: crate::fence::FenceRef, value: u64) {
+    let _ = signal_now(queue as This, fence.as_this(), value);
 }
 
 fn signal_now(this: This, fence: This, value: u64) -> HRESULT {
@@ -1317,6 +1370,15 @@ static NEWER_FUNCTIONS: Table<38> = Table(queue_table(true));
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn merge_head_pair_shifts_order_indices_including_reused_lists() {
+        let mut taken_a = vec!['a', 'b'];
+        let mut order_a = vec![0, 1, 0];
+        merge_head_pair(&mut taken_a, &mut order_a, vec!['c', 'd'], vec![1, 0, 1]);
+        assert_eq!(taken_a, vec!['a', 'b', 'c', 'd']);
+        assert_eq!(order_a, vec![0, 1, 0, 3, 2, 3]);
+    }
 
     /// A held wait and a held signal keep a reference of their own to their
     /// fence (#3033): the title may release its last one first. Draining
