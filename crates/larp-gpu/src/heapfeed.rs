@@ -2070,22 +2070,28 @@ pub fn written(address: usize, len: usize, event: Event) {
                 count(REFUSED + 1, (passed - kept) as u64);
             }
         }
-        // `LARP_HEAP_DIRECT`: the memcpy order taken while the feed's lock
-        // is still held (P1: concurrent announcements' bytes land in
-        // decision order, never interleaved), the epoch entered under it
-        // too so the cut waits for these bytes.
+        // `LARP_HEAP_DIRECT`: enter the write epoch while the feed's lock is
+        // still held so `cut_locked` waits for these bytes. When per-stripe
+        // locks are enabled (`LARP_FEED_STRIPES`, default ON), threads writing
+        // distinct 64 KiB stripes copy in parallel; otherwise serialize on
+        // `direct::write_order()`.
+        let use_stripes = feed_stripes_on();
         let direct = if in_place.is_empty() {
             None
         } else {
-            Some((direct::write_order(), direct::writing(in_place.len())))
+            let order = (!use_stripes).then(direct::write_order);
+            Some((order, direct::writing(in_place.len()), start))
         };
         drop(feed);
         count(HELD_US, held.elapsed().as_micros() as u64);
-        // `LARP_HEAP_DIRECT`: the bytes taken in place, with no feed lock
-        // held but serialized against each other in announcement order.
-        if let Some((order, direct_epoch)) = direct {
-            for &(from, dst, len) in &in_place {
-                take(from, dst, len);
+        // `LARP_HEAP_DIRECT`: the bytes taken in place, with no feed lock held.
+        if let Some((order, direct_epoch, heap_start)) = direct {
+            if order.is_some() {
+                for &(from, dst, len) in &in_place {
+                    take(from, dst, len);
+                }
+            } else {
+                write_in_place_striped(heap_start, &in_place);
             }
             direct::written(direct_epoch, in_place.len());
             drop(order);
@@ -2102,6 +2108,43 @@ pub fn written(address: usize, len: usize, event: Event) {
             }
         }
         at = a;
+    }
+}
+
+/// Per-64 KiB stripe locks for `LARP_HEAP_DIRECT` in-place writes (adapted from
+/// `Kosko4578/yotikz` `b1c2e5eb`, GPL-3.0-or-later): concurrent threads writing
+/// different descriptor stripes proceed in parallel instead of serializing on a
+/// single global write-order mutex. Set `LARP_FEED_STRIPES=0` to fall back to
+/// the single global write-order lock.
+static DIRECT_STRIPES: [Mutex<()>; 512] = [const { Mutex::new(()) }; 512];
+const DIRECT_STRIPE: usize = 1 << 16;
+
+fn feed_stripes_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| !std::env::var("LARP_FEED_STRIPES").is_ok_and(|v| v.trim() == "0"))
+}
+
+/// Copies `in_place` ranges `(src_addr, dst_ptr, len)` into the mapped fed heap
+/// under per-64 KiB stripe locks (acquired in ascending stripe order per range
+/// so concurrent writers to different stripes never block each other and locks
+/// never deadlock).
+fn write_in_place_striped(heap_start: usize, in_place: &[(usize, *mut u8, usize)]) {
+    for &(from, dst, len) in in_place {
+        let end = from.saturating_add(len);
+        let mut at = from;
+        while at < end {
+            let rel = at.saturating_sub(heap_start);
+            let stripe = rel / DIRECT_STRIPE;
+            let next_boundary = heap_start.saturating_add((stripe + 1).saturating_mul(DIRECT_STRIPE));
+            let until = next_boundary.min(end);
+            let chunk = until - at;
+            let _held = DIRECT_STRIPES[stripe % DIRECT_STRIPES.len()]
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            // SAFETY: `dst` maps `[from, from + len)` in the fed heap; `at - from + chunk <= len`.
+            take(at, unsafe { dst.add(at - from) }, chunk);
+            at = until;
+        }
     }
 }
 
