@@ -663,6 +663,21 @@ pub struct MipCounts {
     pub motion: usize,
 }
 
+/// The title's rule for streamed textures while the player drives fast
+/// (`apps/larp` `hooks.rs` `band_at_speed`).
+/// Adapted from Kosko4578/yotikz v4.3 (743854c3, GPL-3.0-or-later).
+#[derive(Debug, Clone, Copy)]
+pub struct SpeedRule {
+    /// `tex_stream_band_motion_demote_q(new, old, entity) -> band` (cl, dl,
+    /// r8; the band in eax). A leaf; replaced whole.
+    pub band: Function,
+    pub speed: usize,
+    pub least: usize,
+    pub driving: usize,
+    pub aside: usize,
+    pub radius_at: usize,
+}
+
 /// The title's settings manager, through which the layer's settings
 /// (`crate::settings`) reach it: at every apply of a settings block, and
 /// for a change made while the game runs, by the route the title's own
@@ -1237,6 +1252,7 @@ pub struct Hooks {
     /// Replaced whole (`apps/larp` `hooks.rs`
     /// `stream_band`).
     pub stream_band: Option<Function>,
+    pub speed_rule: Option<SpeedRule>,
     pub settings: Option<SettingsManager>,
     pub copy_back: Option<CopyBack>,
     pub mip_counts: Option<MipCounts>,
@@ -1689,6 +1705,15 @@ const HOOKS: &[Hooks] = &[Hooks {
     // test r8d, r8d; jz short (compared only: the function is replaced, not
     // run).
     stream_band: Some(Function { rva: 0x4F5_0520, entry: &[0x45, 0x85, 0xC0, 0x74, 0x2C], rip_relative: &[] }),
+    speed_rule: Some(SpeedRule {
+        // cmp cl, dl; ja short; mov eax, ecx; ret (compared only: replaced).
+        band: Function { rva: 0x4FC_AB50, entry: &[0x38, 0xD1, 0x77, 0x03, 0x89, 0xC8, 0xC3], rip_relative: &[] },
+        speed: 0x98D_7810,
+        least: 0x98D_7830,
+        driving: 0x98D_781D,
+        aside: 0x98D_7820,
+        radius_at: 0xC8,
+    }),
     settings: Some(SettingsManager {
         apply: Function {
             rva: 0x1D7_0C40,
