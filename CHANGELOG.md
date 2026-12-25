@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.4.0 — yotikz v4.0–v4.3 port (Tier A/B/C shaders & draw/barrier opts) + TrueKeys fix (#8, #9)
+
+**Shaders are translated again once** (`crates/larp-shader` updated for `LAYER_VALUES`, `WINDOWS`, `OwnWaves`, and temporal/Wave32 rules).
+
+Adapted from [Kosko4578/yotikz](https://github.com/Kosko4578/yotikz) (`v4.0`–`v4.3`, `GPL-3.0-or-later`).
+
+- **Tier A (CPU/GPU draw & barrier opts)**: per-64 KiB stripe locks for `LARP_HEAP_DIRECT` (`68cf835`, `LARP_FEED_STRIPES=0`), `RwLock` for `VIEWS` table (`b87905a`, `7192ce1`), batched legacy texture transitions per barrier call (`b7d7695`).
+- **Tier B (8 GB VRAM budget tracking)**: `cardmem::look()` → `pager::follow_card(f.budget, ...)` + `LARP_STREAM_START` (`be7ee14`, `LARP_STREAM_FOLLOW=0`), preserving `v0.3.2`'s `<= 8.5 GiB` `2000 MiB` safe ceiling and `xepacing.rs` feedback-lock fix.
+- **Tier C (shaders & visual quality)**: constant buffer `WINDOWS` (`heap_view_slot() + 3`, `LARP_CONSTANT_WINDOWS=0|all`), 32-bit `LAYER_VALUES` (`haze.rs`, `grain.rs`), replacement shaders (`52a86f2c41d1882b`, `68029c67dca01425`, `final_picture.hlsli` with zero double-sharpening), temporal & Wave32 `by_hash` fixes (`11ca758`, `789a78e`), and `Textures at speed` (`03b5a3c`, `LARP_TEXTURES_AT_SPEED=0`). `LARP_AMD_FAST_FP` and `LARP_F16_ALU` remain **OFF** by default.
+- **TrueKeys compatibility (#8, #9)**: `apply_truekeys_compat()` sets `LARP_MNK=0` and `LARP_PROMPTS=off` alongside `LARP_MOUSE_RAW_THREAD=0` (user overrides preserved), and `apps/larp/src/run.rs` skips hooking `input_icons` when `LARP_MNK=0` (`9b85b95`).
+
 ## 0.3.2 — XeSS 3X+ pacing feedback-lock fix, safe 8 GB stream budget default, TrueKeys button fix (#8)
 
 Zero shader rebuild required (`DxcCache` and `crates/larp-shader` untouched).
