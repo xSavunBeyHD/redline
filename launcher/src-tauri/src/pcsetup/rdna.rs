@@ -170,9 +170,11 @@ pub(crate) fn defender_target_paths(cache_dir: &Path, is_amd: bool) -> Vec<PathB
         targets.push(cache_dir.to_owned());
     }
     if let Some(local) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) {
-        let amd_cache = local.join("AMD").join("DxCache");
-        if is_amd || amd_cache.is_dir() {
-            targets.push(amd_cache);
+        for name in ["DxCache", "DxcCache"] {
+            let amd_cache = local.join("AMD").join(name);
+            if is_amd || amd_cache.is_dir() {
+                targets.push(amd_cache);
+            }
         }
     }
     let mut seen = std::collections::HashSet::new();
@@ -511,6 +513,94 @@ fn check_cache_drive_with(cache_dir: &Path, drives: &[DriveStorage]) -> Check {
     }
 }
 
+/// Thresholds for the AMD `DxcCache` safety warning.
+const AMD_DXC_WARN_BYTES: u64 = 2 * 1024 * 1024 * 1024; // 2 GiB
+const SYSTEM_DRIVE_LOW_GB: f64 = 20.0;
+
+fn dir_size_bytes(path: &Path) -> u64 {
+    let Ok(entries) = fs::read_dir(path) else {
+        return 0;
+    };
+    let mut total = 0u64;
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if let Ok(meta) = entry.metadata() {
+            if meta.is_file() {
+                total = total.saturating_add(meta.len());
+            } else if meta.is_dir() {
+                total = total.saturating_add(dir_size_bytes(&p));
+            }
+        }
+    }
+    total
+}
+
+fn amd_dxc_cache_check(
+    vendor: u32,
+    dxc_path: Option<&Path>,
+    dxc_bytes: u64,
+    system_free_gb: Option<f64>,
+    cache_dir: &Path,
+) -> Option<Check> {
+    if vendor != 0x1002 {
+        return None;
+    }
+    let title = "AMD driver shader cache (DxcCache)";
+    let dxc_gb = dxc_bytes as f64 / (1u64 << 30) as f64;
+    let bloated = dxc_bytes >= AMD_DXC_WARN_BYTES;
+    let low_c = system_free_gb.is_some_and(|free| free < SYSTEM_DRIVE_LOW_GB);
+    let target = if !cache_dir.as_os_str().is_empty() {
+        cache_dir.join("amd-dxccache")
+    } else {
+        PathBuf::from(r"G:\amd-dxccache")
+    };
+    if !bloated && !low_c {
+        let free_note = system_free_gb
+            .map(|f| format!(" ({f:.1} GB free on system drive)"))
+            .unwrap_or_default();
+        return Some(Check::new(
+            "amddxccache",
+            title,
+            Status::Ok,
+            format!("AMD DxcCache is {dxc_gb:.2} GB{free_note}. Redline's own PSO cache stays in your configured cache folder."),
+        ));
+    }
+    let mut reasons = Vec::new();
+    if bloated {
+        reasons.push(format!("AMD DxcCache grew to {dxc_gb:.2} GB"));
+    }
+    if let Some(free) = system_free_gb.filter(|&f| f < SYSTEM_DRIVE_LOW_GB) {
+        reasons.push(format!("system drive has only {free:.1} GB free (TDR risk when full)"));
+    }
+    let path_str = dxc_path
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|| r"%LOCALAPPDATA%\AMD\DxcCache".to_owned());
+    Some(Check::new(
+        "amddxccache",
+        title,
+        Status::Warn,
+        format!(
+            "{}. AMD provides no env var to redirect DxcCache; to move it safely onto your cache drive, close the game, clear the folder, and run an elevated PowerShell junction: New-Item -ItemType Junction -Path \"{path_str}\" -Target \"{}\"",
+            reasons.join(" and "),
+            target.display()
+        ),
+    ))
+}
+
+/// Checks `%LOCALAPPDATA%\AMD\DxcCache` size and system drive free space on AMD systems.
+pub(crate) fn check_amd_dxc_cache(facts: &Facts, cache_dir: &Path) -> Option<Check> {
+    if facts.vendor != 0x1002 {
+        return None;
+    }
+    let dxc_dir = std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join("AMD").join("DxcCache"));
+    let dxc_bytes = dxc_dir.as_deref().filter(|p| p.is_dir()).map_or(0, dir_size_bytes);
+    let sys_free = dxc_dir
+        .as_deref()
+        .and_then(|p| p.parent())
+        .and_then(crate::platform::checks::free_gb);
+    amd_dxc_cache_check(facts.vendor, dxc_dir.as_deref(), dxc_bytes, sys_free, cache_dir)
+}
+
 pub(crate) fn check_cache_drive(cache_dir: &Path) -> Check {
     let drives = query_drive_storage();
     check_cache_drive_with(cache_dir, &drives)
@@ -626,5 +716,24 @@ mod tests {
         let hdd = check_cache_drive_with(Path::new(r"F:\vodka\cache"), &drives);
         assert_eq!(hdd.status, Status::Bad);
         assert_eq!(hdd.fix, Some("Choose NVMe cache folder"));
+    }
+
+    #[test]
+    fn amd_dxc_cache_check_warns_on_bloat_or_low_system_drive() {
+        let cache = Path::new(r"G:\victory_ports\redline\cache");
+        let dxc = Path::new(r"C:\Users\u\AppData\Local\AMD\DxcCache");
+        assert!(amd_dxc_cache_check(0x10de, Some(dxc), 5 << 30, Some(5.0), cache).is_none());
+
+        let ok = amd_dxc_cache_check(0x1002, Some(dxc), 512 << 20, Some(40.0), cache).unwrap();
+        assert_eq!((ok.id, ok.status), ("amddxccache", Status::Ok));
+
+        let bloat = amd_dxc_cache_check(0x1002, Some(dxc), 3 << 30, Some(40.0), cache).unwrap();
+        assert_eq!(bloat.status, Status::Warn);
+        assert!(bloat.detail.contains("Junction"));
+        assert!(bloat.detail.contains("amd-dxccache"));
+
+        let low_c = amd_dxc_cache_check(0x1002, Some(dxc), 256 << 20, Some(12.2), cache).unwrap();
+        assert_eq!(low_c.status, Status::Warn);
+        assert!(low_c.detail.contains("TDR risk"));
     }
 }

@@ -672,6 +672,10 @@ pub(crate) fn run_checks(config: &Config, root: &Path, console: &str, texture: &
     checks.push(crate::pcsetup::rdna::check_cache_drive(
         &config.paths.cache_dir,
     ));
+    checks.extend(crate::pcsetup::rdna::check_amd_dxc_cache(
+        &facts,
+        &config.paths.cache_dir,
+    ));
     checks.push(check_game_files(&config.paths.game_dir));
     checks.push(check_shader_replace(config, root));
     checks.push(check_controllers(&procs));

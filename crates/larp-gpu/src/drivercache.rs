@@ -1,4 +1,4 @@
-//! Trims cold NVIDIA DXCache mappings from the Windows working set.
+//! Trims cold NVIDIA DXCache and AMD DxCache/DxcCache mappings from the Windows working set.
 
 use std::sync::Once;
 use std::time::{Duration, Instant};
@@ -19,9 +19,13 @@ fn switch() -> Option<(u64, bool)> {
 }
 
 /// Whether a mapped file is the driver's shader cache, by its path as the
-/// system gives it (`\Device\HarddiskVolumeN\...\NVIDIA\DXCache\x.nvph`).
+/// system gives it (`\Device\HarddiskVolumeN\...\NVIDIA\DXCache\x.nvph`,
+/// `...\AMD\DxcCache\x.parc`, or `...\AMD\DxCache\x.parc`).
 fn is_driver_cache(path: &str) -> bool {
-    path.to_ascii_lowercase().contains("\\nvidia\\dxcache\\")
+    let lower = path.to_ascii_lowercase();
+    lower.contains("\\nvidia\\dxcache\\")
+        || lower.contains("\\amd\\dxccache\\")
+        || lower.contains("\\amd\\dxcache\\")
 }
 
 /// Called from periodic host maintenance. Scans and trims on its own worker.
@@ -325,6 +329,12 @@ mod tests {
         ));
         assert!(is_driver_cache(
             r"\Device\HarddiskVolume3\Users\x\AppData\Local\NVIDIA\DxCache\0002a91c.nvph"
+        ));
+        assert!(is_driver_cache(
+            r"\Device\HarddiskVolume3\Users\x\AppData\Local\AMD\DxcCache\c221b94b.0.parc"
+        ));
+        assert!(is_driver_cache(
+            r"\Device\HarddiskVolume3\Users\x\AppData\Local\AMD\DxCache\a1b2c3d4.parc"
         ));
         assert!(!is_driver_cache(
             r"\Device\HarddiskVolume3\Users\x\AppData\Local\D3DSCache\31ef\a.dxcache-shm"
