@@ -684,13 +684,35 @@ fn placement_room_since(f: Figures, placed: u64, upscaler: bool) -> u64 {
 /// a frame held, and the runtimes' own share is not reported.
 const UPSCALER_ROOM: u64 = 512 << 20;
 
+fn parse_place_cap_pct(value: Option<&str>) -> Option<u64> {
+    let pct: u64 = value?.trim().parse().ok()?;
+    Some(pct.clamp(10, 90))
+}
+
+fn place_cap_pct_override() -> Option<u64> {
+    static OVERRIDE: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
+    *OVERRIDE.get_or_init(|| {
+        let parsed = parse_place_cap_pct(std::env::var("LARP_PLACE_CAP_PCT").ok().as_deref());
+        if let Some(pct) = parsed {
+            tracing::info!(pct, "card memory: custom placement cap percentage (LARP_PLACE_CAP_PCT)");
+        }
+        parsed
+    })
+}
+
 /// The use the copies placed on the card may bring the card's to: four
-/// fifths of the budget, less [`UPSCALER_ROOM`] on a card under
-/// [`SHARE_UNDER`] with Ray Reconstruction or frame generation on. A copy
-/// past it is placed in the PC's memory, which costs reads over the bus;
-/// past the budget the system pages and the device is removed.
+/// fifths of the budget on cards `>= SHARE_UNDER`, or 50% on tight `< 8.5 GiB`
+/// cards (so late world-load `Copies` spill to RAM instead of starving
+/// `Geometry`/`Streamed`/`Textures`/`RayTracing` on 8 GB GPUs), less
+/// [`UPSCALER_ROOM`] when an upscaler/FG runtime is active.
+/// Override the base percentage with `LARP_PLACE_CAP_PCT=10..90`.
 fn placement_cap(budget: u64, upscaler: bool) -> u64 {
-    let cap = budget / 10 * 8;
+    placement_cap_with_pct(budget, upscaler, place_cap_pct_override())
+}
+
+fn placement_cap_with_pct(budget: u64, upscaler: bool, pct_override: Option<u64>) -> u64 {
+    let pct = pct_override.unwrap_or(if budget < SHARE_UNDER { 50 } else { 80 });
+    let cap = budget / 100 * pct;
     if upscaler && budget < SHARE_UNDER { cap.saturating_sub(UPSCALER_ROOM) } else { cap }
 }
 
@@ -928,22 +950,27 @@ mod tests {
     fn an_eight_gb_card_keeps_room_for_the_upscaler_and_frame_generation() {
         let plain = placement_cap(EIGHT_GB_BUDGET, false);
         let upscaled = placement_cap(EIGHT_GB_BUDGET, true);
-        assert_eq!(plain, EIGHT_GB_BUDGET / 10 * 8, "with neither on, as before");
+        assert_eq!(plain, EIGHT_GB_BUDGET / 100 * 50, "tight 8 GB card caps copies at 50%");
         assert_eq!(plain - upscaled, UPSCALER_ROOM);
-        let f = Figures { budget: EIGHT_GB_BUDGET, system: EIGHT_GB_BUDGET, used: 4 * GIB };
-        assert_eq!(placement_room_since(f, 0, true), upscaled - 4 * GIB);
-        assert_eq!(placement_room_since(f, 0, false), plain - 4 * GIB);
-        // A placement that fits under four fifths but eats the upscaler's room is refused.
+        let f = Figures { budget: EIGHT_GB_BUDGET, system: EIGHT_GB_BUDGET, used: 2 * GIB };
+        assert_eq!(placement_room_since(f, 0, true), upscaled - 2 * GIB);
+        assert_eq!(placement_room_since(f, 0, false), plain - 2 * GIB);
+        // A placement that fits under 50% but eats the upscaler's room is refused.
         let f = Figures { used: upscaled, ..f };
         assert_eq!(placement_room_since(f, 0, true), 0);
         assert!(placement_room_since(f, 0, false) >= UPSCALER_ROOM);
+        // Explicit override works and clamps safely.
+        assert_eq!(parse_place_cap_pct(Some(" 65 ")), Some(65));
+        assert_eq!(parse_place_cap_pct(Some("999")), Some(90));
+        assert_eq!(parse_place_cap_pct(Some("1")), Some(10));
+        assert_eq!(placement_cap_with_pct(EIGHT_GB_BUDGET, false, Some(65)), EIGHT_GB_BUDGET / 100 * 65);
     }
 
     #[test]
     fn cards_with_room_place_as_before_with_the_upscaler_on() {
         for budget in [SHARE_UNDER, 15 * GIB, 16 * GIB, 22 * GIB, 24 * GIB] {
-            assert_eq!(placement_cap(budget, true), budget / 10 * 8, "budget {} MB", budget >> 20);
-            assert_eq!(placement_cap(budget, false), budget / 10 * 8);
+            assert_eq!(placement_cap(budget, true), budget / 100 * 80, "budget {} MB", budget >> 20);
+            assert_eq!(placement_cap(budget, false), budget / 100 * 80);
         }
     }
 
