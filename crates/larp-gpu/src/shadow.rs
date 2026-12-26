@@ -396,6 +396,32 @@ fn card_for(size: u64, spilled: &mut bool) -> Option<ID3D12Resource> {
 /// A window is mapped while the bytes are under this number and the card
 /// has room by the layer's budget, as for title buffers (`card_for`).
 const WINDOW_MAPPED_MOST: u64 = 4096 << 20;
+/// Tight-budget (`< 8.5 GiB`, e.g. RX 6600 8 GB) cap so mapped loose windows
+/// do not hoard VRAM ahead of textures, geometry, and ray tracing.
+const WINDOW_MAPPED_MOST_TIGHT: u64 = 256 << 20;
+
+fn parse_window_mapped_mb(value: Option<&str>) -> Option<u64> {
+    let mb: u64 = value?.trim().parse().ok()?;
+    Some(mb.clamp(64, 4096) << 20)
+}
+
+fn window_mapped_most() -> u64 {
+    static OVERRIDE: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
+    let forced = *OVERRIDE.get_or_init(|| {
+        let parsed = parse_window_mapped_mb(std::env::var("LARP_WINDOW_MAPPED_MB").ok().as_deref());
+        if let Some(bytes) = parsed {
+            tracing::info!(mb = bytes >> 20, "mapped windows: custom VRAM cap (LARP_WINDOW_MAPPED_MB)");
+        }
+        parsed
+    });
+    forced.unwrap_or_else(|| {
+        if crate::cardmem::tight_budget() {
+            WINDOW_MAPPED_MOST_TIGHT
+        } else {
+            WINDOW_MAPPED_MOST
+        }
+    })
+}
 
 /// Mapped windows ([`WINDOW_MAPPED_MOST`]): bytes alive, windows made,
 /// windows left in the PC's memory for room, and declarations of shader
@@ -459,7 +485,7 @@ pub(crate) fn race(kind: usize, what: impl FnOnce() -> String) {
 fn window_mapped_for(size: u64, spilled: &mut bool) -> Option<(ID3D12Resource, *mut u8)> {
     let host = host()?;
     let room = crate::cardmem::may_place(size);
-    if !room || MAPPED[0].fetch_add(size, Ordering::Relaxed) + size > WINDOW_MAPPED_MOST {
+    if !room || MAPPED[0].fetch_add(size, Ordering::Relaxed) + size > window_mapped_most() {
         if room {
             MAPPED[0].fetch_sub(size, Ordering::Relaxed);
         }
@@ -2464,8 +2490,15 @@ impl Shadow {
         });
         // Else placed with other copies (`crate::ownedslab`), zeroed as a
         // committed buffer is.
+        // On AMD cards packing small copies into 256 KiB `copyheaps`, let those
+        // small copies skip 16 MiB `ownedslab` heaps so a single surviving copy
+        // cannot pin 16 MiB of VRAM (`copyheaps.rs` RX 6600 XT trace).
+        let skip_slab = crate::cardmem::pack_copies() && size <= crate::copyheaps::MOST;
         let mut slab = None;
         let pooled = pooled.or_else(|| {
+            if skip_slab {
+                return None;
+            }
             let (heap, offset, placed) = crate::ownedslab::place(size)?;
             let buffer = host()?
                 .owned_title_buffer(size, Some((&heap, offset)))
@@ -5857,12 +5890,12 @@ fn window_mirror(start: u64, len: u64, card_only: bool) -> Option<Shadow> {
 pub(crate) fn place_move(copy: &Arc<Shadow>, bytes: u64, frame: u64) -> bool {
     let (start, len) = copy.span();
     let replacement = if copy.window {
-        if MAPPED[0].load(Ordering::Relaxed) + bytes > WINDOW_MAPPED_MOST {
+        if MAPPED[0].load(Ordering::Relaxed) + bytes > window_mapped_most() {
             return false;
         }
         window_mirror(start, len, true)
     } else {
-        if CARD_BYTES[0].load(Ordering::Relaxed) + bytes > CARD_MOST {
+        if CARD_BYTES[0].load(Ordering::Relaxed) + bytes > card_most() {
             return false;
         }
         mirrored(start, len, true)
@@ -6920,5 +6953,10 @@ mod wide_chunk_tests {
         assert_eq!(super::parse_card_most_mb(Some("99999")), Some(4096 << 20));
         assert_eq!(super::CARD_MOST_TIGHT, 320 << 20);
         assert_eq!(super::CARD_MOST, 1024 << 20);
+        assert_eq!(super::parse_window_mapped_mb(None), None);
+        assert_eq!(super::parse_window_mapped_mb(Some("1")), Some(64 << 20));
+        assert_eq!(super::parse_window_mapped_mb(Some(" 256 ")), Some(256 << 20));
+        assert_eq!(super::parse_window_mapped_mb(Some("99999")), Some(4096 << 20));
+        assert_eq!(super::WINDOW_MAPPED_MOST_TIGHT, 256 << 20);
     }
 }
