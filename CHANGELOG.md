@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.5.0 — AMD DxcCache RAM trim & C: guard, PSO hit-rate telemetry, tighter 8 GB VRAM controls
+
+Zero shader rebuild required (`crates/larp-shader` and `DxcCache` untouched).
+
+- **AMD `DxcCache`/`DxCache` working-set RAM trim (`a8668af`, `crates/larp-gpu/src/drivercache.rs`)**: extends `is_driver_cache()` to match `\amd\dxccache\` and `\amd\dxcache\` alongside `\nvidia\dxcache\`, freeing cold driver cache mappings from system RAM via `VirtualUnlock` (trimmed **1,152 MB** on a 16 GB RAM / RX 6600 test PC with `0` skipped pieces).
+- **PSO blob cache hit-rate logging (`a8668af`, `crates/larp-gpu/src/pipeline/blobs.rs`)**: adds `hit_rate_pct()` and logs the summary at `info!` level (`100.0%` hit rate observed on warm RX 6600 run: `12,855 / 12,855`, `0` damaged, `0` refused).
+- **Launcher AMD `DxcCache` & `C:` free-space guard (`a8668af`, `launcher/src-tauri/src/pcsetup/rdna.rs`, `platform/windows/checks.rs`)**: warns when `AMD\DxcCache >= 2 GiB` or the system drive drops below `20 GB` free (TDR risk), includes `AMD\DxcCache` in Defender exclusion targets, and provides the safe NTFS Junction relocation command (AMD exposes no public env var to redirect `DxcCache`).
+- **Preemptive 8 GB VRAM budget & streaming trim (`5d6b81a`, `crates/larp-gpu/src/cardmem.rs`, `pager.rs`)**: reserves ~10% headroom (`512..=768 MiB`) on `< 8.5 GiB` GPUs (RX 6600 target `~6,308 MB` on a `7,009 MB` budget, `LARP_CARD_HEADROOM_MB` preserved) and triggers `pager::follow_card` smoothly once `used > target` (preserving `4 s` cooldown, `512 MiB` hysteresis, and `SMALL_CATEGORY <= 64 MiB`).
+- **Tight-card `Pool::Copies` caps (`c2ea993`, `e4c321f`, `crates/larp-gpu/src/cardmem.rs`, `shadow.rs`)**: lowers tight-budget (`< 8.5 GiB`) `placement_cap` from `80%` to `50%` (`LARP_PLACE_CAP_PCT=10..90`) and `CARD_MOST` from `1024 MiB` to `320 MiB` (`LARP_CARD_COPIES_MB=64..4096`). `>= 8.5 GiB` cards stay unchanged.
+- **Reverted experiment (`3547084`)**: reverted `c622c51` (`skip_slab` / `WINDOW_MAPPED_MOST_TIGHT`) after live RX 6600 A/B showed `Pool::Copies` (`~697 MB`) is dominated by mandatory GPU-owned `owned_title_buffer()` allocations.
+- **RDNA 2 Safety**: `LARP_AMD_FAST_FP` and `LARP_F16_ALU` defaults remain **OFF**; `mods\winmm.dll` and classic lighting/shadows remain intact.
+
 ## 0.4.0 — yotikz v4.0–v4.3 port (Tier A/B/C shaders & draw/barrier opts) + TrueKeys fix (#8, #9)
 
 **Shaders are translated again once** (`crates/larp-shader` updated for `LAYER_VALUES`, `WINDOWS`, `OwnWaves`, and temporal/Wave32 rules).
