@@ -127,7 +127,16 @@ impl Figures {
     }
 
     fn target_with_headroom(&self, headroom_override: Option<u64>) -> u64 {
-        let margin = headroom_override.unwrap_or_else(|| (self.budget / 32).max(MARGIN_LEAST));
+        let margin = headroom_override.unwrap_or_else(|| {
+            if self.budget < SHARE_UNDER {
+                // Tight 8 GB cards (e.g. RX 6600 ~7.0 GiB OS budget): reserve ~10%
+                // (clamped to 512..=768 MiB) so FG/FSR/driver spikes stay under the
+                // "VRAM is full" cliff instead of tripping WDDM paging.
+                (self.budget / 10).clamp(TIGHT_MARGIN_LEAST, TIGHT_MARGIN_MOST)
+            } else {
+                (self.budget / 32).max(MARGIN_LEAST)
+            }
+        });
         self.budget.saturating_sub(margin)
     }
 
@@ -146,6 +155,9 @@ impl Figures {
 /// room.)
 /// (LarpCity PR #5691.)
 const MARGIN_LEAST: u64 = 160 << 20;
+/// Default target headroom bounds on tight (`< SHARE_UNDER`, e.g. 8 GB) cards.
+const TIGHT_MARGIN_LEAST: u64 = 512 << 20;
+const TIGHT_MARGIN_MOST: u64 = 768 << 20;
 /// The bounds of [`Figures::reserve`].
 const RESERVE_LEAST: u64 = 256 << 20;
 const RESERVE_MOST: u64 = 1 << 30;
@@ -945,9 +957,9 @@ mod tests {
 
     #[test]
     fn the_target_is_unchanged_by_the_upscaler_room() {
-        // (LarpCity PR #5691: the margin is a thirty-second now.)
+        // Tight 8 GB cards reserve ~10% (clamped to 512..=768 MiB), independent of upscaler room.
         let f = Figures { budget: EIGHT_GB_BUDGET, system: EIGHT_GB_BUDGET, used: 0 };
-        assert_eq!(f.target(), EIGHT_GB_BUDGET - EIGHT_GB_BUDGET / 32);
+        assert_eq!(f.target(), EIGHT_GB_BUDGET - (EIGHT_GB_BUDGET / 10).clamp(TIGHT_MARGIN_LEAST, TIGHT_MARGIN_MOST));
     }
 
     // LarpCity PR #5691: the streaming pressure.
@@ -1029,11 +1041,11 @@ mod tests {
     #[test]
     fn a_small_cards_target_leaves_a_thirty_second_of_its_budget() {
         let f = |budget: u64| Figures { budget, system: budget, used: 0 };
-        // A 6 GB laptop's budget: 5226 MB, the target 163 MB under it.
-        assert_eq!(f(5226 << 20).target() >> 20, 5226 - 5226 / 32 - 1);
-        // A small budget keeps the least margin.
-        assert_eq!(f(4096 << 20).target(), (4096 - 160) << 20);
-        // A large one a thirty-second.
+        // Tight 8 GB / 6 GB cards (< SHARE_UNDER) reserve ~10%, clamped to 512..=768 MiB.
+        assert_eq!(f(7042 << 20).target() >> 20, 7042 - 7042 / 10 - 1);
+        assert_eq!(f(5226 << 20).target() >> 20, 5226 - 5226 / 10 - 1);
+        assert_eq!(f(4096 << 20).target(), (4096 - 512) << 20);
+        // Large cards (>= SHARE_UNDER) keep the original 1/32 margin.
         assert_eq!(f(16 << 30).target(), (16 << 30) - (512 << 20));
     }
 

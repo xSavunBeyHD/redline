@@ -268,17 +268,27 @@ fn write_scaled_categories(native_categories: &[u64; CATEGORIES], target: u64, n
 }
 
 /// Next dynamic streaming category target given active card budget `card`,
-/// card usage `used`, reclaimable layer spare `spare`, current target `now`,
-/// launch ceiling `full`, and title pool usage `pool` (ported from
-/// `Kosko4578/yotikz` `61a81b14`, GPL-3.0-or-later).
-fn wanted_stream_target(card: u64, used: u64, spare: u64, now: u64, full: u64, pool: u64) -> u64 {
+/// preemptive target `target`, card usage `used`, reclaimable layer spare
+/// `spare`, current target `now`, launch ceiling `full`, and title pool usage
+/// `pool` (adapted from `Kosko4578/yotikz` `61a81b14`, GPL-3.0-or-later).
+/// Trims smoothly once `used > target` (before hitting the OS budget wall
+/// `card`) and recovers gently once `used - spare` sits 512 MiB under `target`.
+fn wanted_stream_target(
+    _card: u64,
+    target: u64,
+    used: u64,
+    spare: u64,
+    now: u64,
+    full: u64,
+    pool: u64,
+) -> u64 {
     let least = (full / 2).max(1 << 30).min(full);
-    (if used > card {
+    (if used > target {
         now.min(pool)
-            .saturating_sub((used - card).min(512 << 20))
+            .saturating_sub((used - target).min(512 << 20))
             .max(least)
             .min(now)
-    } else if used.saturating_sub(spare) + (512 << 20) < card && pool + (256 << 20) > now {
+    } else if used.saturating_sub(spare) + (512 << 20) < target && pool + (256 << 20) > now {
         (now + (128 << 20)).min(full)
     } else {
         now
@@ -314,7 +324,7 @@ pub(crate) fn follow_card(card: u64, used: u64, target: u64, spare: u64) {
     // SAFETY: the title's pool usage counter, eight aligned bytes.
     let pool = unsafe { (t.used as *const u64).read_volatile() };
     let now = FOLLOW_NOW.load(Relaxed);
-    let mut want = wanted_stream_target(card, used, spare, now, full, pool);
+    let mut want = wanted_stream_target(card, target, used, spare, now, full, pool);
     if want < now && lowered.is_some_and(|t| t.elapsed() < FOLLOW_SETTLES) {
         want = now;
     }
@@ -2807,20 +2817,24 @@ mod tests {
     #[test]
     fn wanted_stream_target_follows_card_budget_and_respects_ceiling() {
         const MB: u64 = 1 << 20;
-        let next = |card: u64, used: u64, spare: u64, now: u64, full: u64, pool: u64| {
-            wanted_stream_target(card * MB, used * MB, spare * MB, now * MB, full * MB, pool * MB) / MB
+        let next = |card: u64, target: u64, used: u64, spare: u64, now: u64, full: u64, pool: u64| {
+            wanted_stream_target(card * MB, target * MB, used * MB, spare * MB, now * MB, full * MB, pool * MB) / MB
         };
-        // Over budget: lowers from min(now, pool) by at most 512 MiB, never below max(full/2, 1 GiB).
-        assert_eq!(next(5900, 6900, 0, 3977, 3977, 2580), 2068);
-        assert_eq!(next(5900, 6000, 0, 3977, 3977, 2580), 2480);
-        assert_eq!(next(5900, 6900, 0, 2068, 3977, 2300), 1988);
+        // Over target (even before OS budget): lowers from min(now, pool) by at most 512 MiB, never below max(full/2, 1 GiB).
+        assert_eq!(next(5900, 5900, 6900, 0, 3977, 3977, 2580), 2068);
+        assert_eq!(next(5900, 5900, 6000, 0, 3977, 3977, 2580), 2480);
+        assert_eq!(next(5900, 5900, 6900, 0, 2068, 3977, 2300), 1988);
+        // RX 6600 preemptive trim: budget 7042 MiB, target 6338 MiB.
+        assert_eq!(next(7042, 6338, 6500, 0, 2000, 2000, 1900), 1738);
+        // Inside hysteresis band (used <= target, < 512 MiB under target): holds steady.
+        assert_eq!(next(7042, 6338, 6000, 0, 1738, 2000, 1700), 1738);
         // Safe 2000 MiB ceiling on 8 GB cards: lowers under pressure and recovers up to 2000 MiB (never past it).
-        assert_eq!(next(6900, 7200, 0, 2000, 2000, 1900), 1600);
-        assert_eq!(next(6900, 6100, 0, 1600, 2000, 1500), 1728);
-        assert_eq!(next(6900, 5800, 0, 1950, 2000, 1900), 2000);
+        assert_eq!(next(6900, 6210, 6510, 0, 2000, 2000, 1900), 1600);
+        assert_eq!(next(6900, 6210, 5500, 0, 1600, 2000, 1500), 1728);
+        assert_eq!(next(6900, 6210, 5200, 0, 1950, 2000, 1900), 2000);
         // Reclaimable layer spare is subtracted from used when checking recovery headroom.
-        assert_eq!(next(6900, 6600, 400, 1600, 2000, 1500), 1728);
+        assert_eq!(next(6900, 6210, 5900, 400, 1600, 2000, 1500), 1728);
         // Does not raise when pool is far below current target (e.g. during initial load).
-        assert_eq!(next(6900, 2000, 0, 1600, 2000, 300), 1600);
+        assert_eq!(next(6900, 6210, 2000, 0, 1600, 2000, 300), 1600);
     }
 }
