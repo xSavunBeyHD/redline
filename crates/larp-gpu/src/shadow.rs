@@ -273,6 +273,32 @@ const CARD_LEAST: u64 = 1 << 20;
 /// The most bytes of copies in the card's memory (their "before" twins not
 /// counted: a copy shaders write takes its size twice).
 const CARD_MOST: u64 = 1024 << 20;
+/// Tight-budget (`< 8.5 GiB`, e.g. RX 6600 8 GB) default cap so early load
+/// copies leave VRAM room for `Geometry`, `Streamed`, `Textures`, and RT.
+const CARD_MOST_TIGHT: u64 = 320 << 20;
+
+fn parse_card_most_mb(value: Option<&str>) -> Option<u64> {
+    let mb: u64 = value?.trim().parse().ok()?;
+    Some(mb.clamp(64, 4096) << 20)
+}
+
+fn card_most() -> u64 {
+    static OVERRIDE: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
+    let forced = *OVERRIDE.get_or_init(|| {
+        let parsed = parse_card_most_mb(std::env::var("LARP_CARD_COPIES_MB").ok().as_deref());
+        if let Some(bytes) = parsed {
+            tracing::info!(mb = bytes >> 20, "card copies: custom VRAM cap (LARP_CARD_COPIES_MB)");
+        }
+        parsed
+    });
+    forced.unwrap_or_else(|| {
+        if crate::cardmem::tight_budget() {
+            CARD_MOST_TIGHT
+        } else {
+            CARD_MOST
+        }
+    })
+}
 
 /// Bytes alive of copies' card sides, and of their "before" twins.
 static CARD_BYTES: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
@@ -321,7 +347,7 @@ pub(crate) fn card_hash_bytes(size: u64) -> u64 {
 /// and below 1 GiB (the compare counts in 32 bits), and the
 /// host has what it takes (`Host::card_ready`).
 fn card_for(size: u64, spilled: &mut bool) -> Option<ID3D12Resource> {
-    let (least, most) = (CARD_LEAST, CARD_MOST);
+    let (least, most) = (CARD_LEAST, card_most());
     if size < least || size >= 1 << 30 {
         return None;
     }
@@ -6882,5 +6908,17 @@ mod wide_chunk_tests {
             let cpus = WorkerCpus::new(frame, background, available);
             assert_eq!(super::wide_worker_counts(cpus), (bound, total));
         }
+    }
+
+    #[test]
+    fn card_copies_cap_override_parses_and_clamps_safely() {
+        assert_eq!(super::parse_card_most_mb(None), None);
+        assert_eq!(super::parse_card_most_mb(Some("")), None);
+        assert_eq!(super::parse_card_most_mb(Some("abc")), None);
+        assert_eq!(super::parse_card_most_mb(Some("1")), Some(64 << 20));
+        assert_eq!(super::parse_card_most_mb(Some(" 320 ")), Some(320 << 20));
+        assert_eq!(super::parse_card_most_mb(Some("99999")), Some(4096 << 20));
+        assert_eq!(super::CARD_MOST_TIGHT, 320 << 20);
+        assert_eq!(super::CARD_MOST, 1024 << 20);
     }
 }
